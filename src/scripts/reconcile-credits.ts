@@ -195,7 +195,7 @@ async function getCurrentCredits(supplierId: number) {
 async function reconcileSupplier(supplierId: number, options: ReconcileOptions) {
   const supplier = await prisma.supplier.findUnique({
     where: { id: supplierId },
-    select: { id: true, companyName: true, totalDebt: true },
+    select: { id: true, companyName: true, totalDebt: true, organizacionId: true },
   });
 
   if (!supplier) {
@@ -326,6 +326,7 @@ async function reconcileSupplier(supplierId: number, options: ReconcileOptions) 
         const c = plan.creditsToCreate[i];
         const created = await tx.credit.create({
           data: {
+            organizacionId: supplier.organizacionId,
             supplierId,
             originDebtId: c.originDebtId,
             paymentId: c.paymentId as number,

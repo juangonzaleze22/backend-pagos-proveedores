@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { OrderController } from '../controllers/order.controller';
-import { authenticate, authorize } from '../middleware/auth.middleware';
+import { requireActiveSubscription } from '../middleware/subscription.middleware';
+import { authenticate, authorize, requireOrganization } from '../middleware/auth.middleware';
 import { body, param } from 'express-validator';
 import { validate } from '../middleware/validation.middleware';
 import { uploadInvoiceMultiple, handleMulterError } from '../config/multer';
 import { optimizeUploadedImages } from '../middleware/image-optimizer.middleware';
 
-const router = Router();
+const router: Router = Router();
 const orderController = new OrderController();
 
 // Endpoint PÚBLICO para servir facturas de pedidos (sin auth, para <img>)
@@ -21,7 +22,7 @@ router.get(
   orderController.getInvoice.bind(orderController)
 );
 
-router.use(authenticate);
+router.use(authenticate, requireOrganization, requireActiveSubscription);
 
 router.post(
   '/',

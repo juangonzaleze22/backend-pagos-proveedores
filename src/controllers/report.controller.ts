@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { ReportService } from '../services/report.service';
 import { AppError } from '../middleware/error.middleware';
+import { getOrganizationId } from '../middleware/auth.middleware';
 import { generateSupplierPaymentsPdf } from '../utils/pdfGenerator';
 import { brandingService } from '../services/branding.service';
 
@@ -9,7 +10,7 @@ const reportService = new ReportService();
 export class ReportController {
   async getDashboard(req: Request, res: Response, next: NextFunction) {
     try {
-      const stats = await reportService.getDashboardStats();
+      const stats = await reportService.getDashboardStats(getOrganizationId(req));
 
       res.json({
         success: true,
@@ -50,6 +51,7 @@ export class ReportController {
       // Los pagos se obtienen mediante el endpoint separado: GET /api/debts/:debtId/payments
       const report = await reportService.getSupplierDetailedReport(
         supplierId,
+        getOrganizationId(req),
         startDate,
         endDate
       );
@@ -85,11 +87,12 @@ export class ReportController {
 
       const data = await reportService.getSupplierPaymentReportData(
         supplierId,
+        getOrganizationId(req),
         startDate,
         endDate
       );
 
-      const branding = await brandingService.getConfig().catch(() => null);
+      const branding = await brandingService.getOrgConfig(getOrganizationId(req)).catch(() => null);
 
       const safeName = data.supplier.companyName.replace(/[^a-zA-Z0-9\s-]/g, '').replace(/\s+/g, '-') || 'proveedor';
       const filename = `reporte-pagos-${safeName}.pdf`;

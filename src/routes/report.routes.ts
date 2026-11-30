@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { ReportController } from '../controllers/report.controller';
-import { authenticate, authorize } from '../middleware/auth.middleware';
+import { authenticate, authorize, requireOrganization } from '../middleware/auth.middleware';
 import { param } from 'express-validator';
 import { validate } from '../middleware/validation.middleware';
 
-const router = Router();
+const router: Router = Router();
 const reportController = new ReportController();
 
 // Middleware de logging para reportes
@@ -13,7 +13,7 @@ router.use((req, res, next) => {
   next();
 });
 
-router.use(authenticate);
+router.use(authenticate, requireOrganization);
 
 router.get(
   '/dashboard',

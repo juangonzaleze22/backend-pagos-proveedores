@@ -17,16 +17,21 @@ export class SupplierService {
   async createSupplier(
     data: CreateSupplierDTO,
     userId: number,
+    organizacionId: number,
     invoiceFileNames: string[] = [],
     invoiceFilePaths?: string[]
   ): Promise<SupplierResponse> {
     const { companyName, taxId, email, phone, status, initialDebtAmount, debtDate, creditDays, title } = data;
     const invoiceNames = (invoiceFileNames || []).slice(0, 2);
 
-    // Validar que el taxId sea único solo si se proporciona
+    if (!organizacionId) {
+      throw new AppError('Organización requerida', 400);
+    }
+
+    // Validar que el taxId sea único dentro de la organización
     if (taxId != null && taxId !== '') {
-      const existingSupplier = await prisma.supplier.findUnique({
-        where: { taxId: taxId.trim() }
+      const existingSupplier = await prisma.supplier.findFirst({
+        where: { organizacionId, taxId: taxId.trim() }
       });
       if (existingSupplier) {
         throw new Error('Ya existe un proveedor con este RIF/Identificación Fiscal');
@@ -63,6 +68,7 @@ export class SupplierService {
     const initialStatus: SupplierStatus = debtAmount > 0 ? 'PENDING' : 'COMPLETED';
     const supplier = await prisma.supplier.create({
       data: {
+        organizacionId,
         companyName,
         taxId: taxId != null && taxId !== '' ? taxId.trim() : null,
         email: email?.trim() || null,
@@ -70,7 +76,7 @@ export class SupplierService {
         status: (status as SupplierStatus) || initialStatus,
         totalDebt: debtAmount,
         ...(paymentAccounts.length > 0 && {
-          paymentAccounts: { create: paymentAccounts }
+          paymentAccounts: { create: paymentAccounts.map((account) => ({ ...account, organizacionId })) }
         })
       },
       include: { paymentAccounts: true }
@@ -83,6 +89,7 @@ export class SupplierService {
 
       const order = await prisma.order.create({
         data: {
+          organizacionId,
           supplierId: supplier.id,
           amount: debtAmount,
           dispatchDate,
@@ -97,6 +104,7 @@ export class SupplierService {
 
       await prisma.debt.create({
         data: {
+          organizacionId,
           orderId: order.id,
           supplierId: supplier.id,
           title: title ?? null,
@@ -111,9 +119,9 @@ export class SupplierService {
     return this.mapToResponse(supplier);
   }
 
-  async getSupplierById(id: number): Promise<SupplierResponse | null> {
-    const supplier = await prisma.supplier.findUnique({
-      where: { id },
+  async getSupplierById(id: number, organizacionId: number): Promise<SupplierResponse | null> {
+    const supplier = await prisma.supplier.findFirst({
+      where: { id, organizacionId },
       include: { paymentAccounts: true }
     });
 
@@ -125,10 +133,11 @@ export class SupplierService {
   }
 
   async searchSuppliers(
+    organizacionId: number,
     search?: string,
     params?: SearchParams & PaginationParams
   ): Promise<PaginatedResponse<SupplierResponse>> {
-    const where: any = {};
+    const where: any = { organizacionId };
 
     if (search) {
       // MySQL no soporta mode: 'insensitive'; la búsqueda es case-sensitive
@@ -175,9 +184,9 @@ export class SupplierService {
     };
   }
 
-  async updateSupplier(id: number, data: UpdateSupplierDTO): Promise<SupplierResponse> {
-    const supplier = await prisma.supplier.findUnique({
-      where: { id },
+  async updateSupplier(id: number, organizacionId: number, data: UpdateSupplierDTO): Promise<SupplierResponse> {
+    const supplier = await prisma.supplier.findFirst({
+      where: { id, organizacionId },
       include: { paymentAccounts: true }
     });
 
@@ -208,8 +217,8 @@ export class SupplierService {
     if (data.taxId !== undefined && data.taxId !== supplier.taxId) {
       const newTaxId = data.taxId === null || data.taxId === '' ? null : data.taxId.trim();
       if (newTaxId !== null) {
-        const existingSupplier = await prisma.supplier.findUnique({
-          where: { taxId: newTaxId }
+        const existingSupplier = await prisma.supplier.findFirst({
+          where: { organizacionId, taxId: newTaxId, NOT: { id } }
         });
         if (existingSupplier) {
           throw new AppError('Ya existe un proveedor con este RIF/Identificación Fiscal', 400);
@@ -253,7 +262,11 @@ export class SupplierService {
         await tx.supplierPaymentAccount.deleteMany({ where: { supplierId: id } });
         if (normalizedAccounts.length > 0) {
           await tx.supplierPaymentAccount.createMany({
-            data: normalizedAccounts.map((account) => ({ ...account, supplierId: id }))
+            data: normalizedAccounts.map((account) => ({
+              ...account,
+              supplierId: id,
+              organizacionId
+            }))
           });
         }
       }
@@ -268,9 +281,9 @@ export class SupplierService {
     return this.mapToResponse(updated);
   }
 
-  async deleteSupplier(id: number): Promise<void> {
-    const supplier = await prisma.supplier.findUnique({
-      where: { id }
+  async deleteSupplier(id: number, organizacionId: number): Promise<void> {
+    const supplier = await prisma.supplier.findFirst({
+      where: { id, organizacionId }
     });
 
     if (!supplier) {

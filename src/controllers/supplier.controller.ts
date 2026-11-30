@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { SupplierService } from '../services/supplier.service';
 import { AppError } from '../middleware/error.middleware';
+import { getOrganizationId } from '../middleware/auth.middleware';
 import fs from 'fs';
 
 const supplierService = new SupplierService();
@@ -25,10 +26,10 @@ export class SupplierController {
       const files = (req as any).files as Express.Multer.File[] | undefined;
       const fileList = Array.isArray(files) ? files : [];
 
-      console.log('Creando proveedor con datos:', { ...req.body, paymentAccounts });
       const supplier = await supplierService.createSupplier(
         { ...req.body, paymentAccounts },
         req.user.userId,
+        getOrganizationId(req),
         fileList.map((f) => f.filename),
         fileList.map((f) => f.path)
       );
@@ -62,7 +63,7 @@ export class SupplierController {
       const search = req.query.search as string;
       const status = req.query.status as any;
 
-      const result = await supplierService.searchSuppliers(search, { status });
+      const result = await supplierService.searchSuppliers(getOrganizationId(req), search, { status });
 
       res.json({
         success: true,
@@ -81,7 +82,7 @@ export class SupplierController {
         throw new AppError('ID de proveedor inválido', 400);
       }
 
-      const supplier = await supplierService.getSupplierById(id);
+      const supplier = await supplierService.getSupplierById(id, getOrganizationId(req));
 
       if (!supplier) {
         throw new AppError('Proveedor no encontrado', 404);
@@ -104,8 +105,7 @@ export class SupplierController {
         throw new AppError('ID de proveedor inválido', 400);
       }
 
-      console.log(`Actualizando proveedor ${id} con datos:`, req.body);
-      const supplier = await supplierService.updateSupplier(id, req.body);
+      const supplier = await supplierService.updateSupplier(id, getOrganizationId(req), req.body);
       console.log(`Proveedor ${id} actualizado exitosamente`);
 
       res.json({
@@ -125,7 +125,7 @@ export class SupplierController {
       if (isNaN(id)) {
         throw new AppError('ID de proveedor inválido', 400);
       }
-      await supplierService.deleteSupplier(id);
+      await supplierService.deleteSupplier(id, getOrganizationId(req));
       res.json({
         success: true,
         message: 'Proveedor eliminado correctamente'
@@ -146,7 +146,7 @@ export class SupplierController {
 
       const { DebtService } = await import('../services/debt.service');
       const debtService = new DebtService();
-      const result = await debtService.getDebtsBySupplier(supplierId, {
+      const result = await debtService.getDebtsBySupplier(supplierId, getOrganizationId(req), {
         page,
         limit,
         status,
@@ -172,7 +172,7 @@ export class SupplierController {
 
       const { PaymentService } = await import('../services/payment.service');
       const paymentService = new PaymentService();
-      const result = await paymentService.getPaymentsBySupplier(supplierId, {
+      const result = await paymentService.getPaymentsBySupplier(supplierId, getOrganizationId(req), {
         page,
         limit
       });

@@ -12,10 +12,11 @@ export class CreditService {
   /**
    * Obtiene el saldo excedente total disponible (suma de remaining de créditos AVAILABLE/PARTIALLY_USED) del proveedor.
    */
-  async getTotalAvailableCredit(supplierId: number): Promise<number> {
+  async getTotalAvailableCredit(supplierId: number, organizacionId?: number): Promise<number> {
     const credits = await prisma.credit.findMany({
       where: {
         supplierId,
+        ...(organizacionId ? { organizacionId } : {}),
         status: { in: ['AVAILABLE', 'PARTIALLY_USED'] },
         remaining: { gt: 0 }
       },
@@ -31,7 +32,8 @@ export class CreditService {
   async consumeCreditFromSupplier(
     supplierId: number,
     amount: number,
-    tx?: Prisma.TransactionClient
+    tx?: Prisma.TransactionClient,
+    organizacionId?: number
   ): Promise<void> {
     if (amount <= 0) return;
     const client = tx ?? prisma;
@@ -39,6 +41,7 @@ export class CreditService {
     const credits = await client.credit.findMany({
       where: {
         supplierId,
+        ...(organizacionId ? { organizacionId } : {}),
         status: { in: ['AVAILABLE', 'PARTIALLY_USED'] },
         remaining: { gt: 0 }
       },
@@ -70,12 +73,13 @@ export class CreditService {
   async restoreCreditToSupplier(
     supplierId: number,
     amount: number,
-    tx: Prisma.TransactionClient
+    tx: Prisma.TransactionClient,
+    organizacionId?: number
   ): Promise<void> {
     if (amount <= 0) return;
     let left = amount;
     const credits = await tx.credit.findMany({
-      where: { supplierId },
+      where: { supplierId, ...(organizacionId ? { organizacionId } : {}) },
       orderBy: { updatedAt: 'desc' }
     });
     for (const credit of credits) {
@@ -105,6 +109,7 @@ export class CreditService {
   }
 
   async listCredits(
+    organizacionId: number,
     params?: PaginationParams & { status?: string; supplierId?: number }
   ): Promise<{ data: CreditResponse[]; summary: { totalAvailable: number }; pagination: any }> {
     const page = params?.page || 1;
@@ -112,8 +117,8 @@ export class CreditService {
     const skip = (page - 1) * limit;
 
     const where: any = params?.status
-      ? { status: params.status }
-      : { status: { in: ['AVAILABLE', 'PARTIALLY_USED'] } };
+      ? { organizacionId, status: params.status }
+      : { organizacionId, status: { in: ['AVAILABLE', 'PARTIALLY_USED'] } };
 
     if (params?.supplierId) {
       where.supplierId = params.supplierId;
@@ -191,9 +196,9 @@ export class CreditService {
     };
   }
 
-  async getCreditById(id: number): Promise<CreditResponse | null> {
-    const credit = await prisma.credit.findUnique({
-      where: { id },
+  async getCreditById(id: number, organizacionId: number): Promise<CreditResponse | null> {
+    const credit = await prisma.credit.findFirst({
+      where: { id, organizacionId },
       include: {
         supplier: {
           select: { id: true, companyName: true }
@@ -248,9 +253,10 @@ export class CreditService {
 
   async applyCredit(
     creditId: number,
+    organizacionId: number,
     data: ApplyCreditDTO
   ): Promise<{ credit: CreditResponse; debt: any; appliedAmount: number }> {
-    const credit = await prisma.credit.findUnique({ where: { id: creditId } });
+    const credit = await prisma.credit.findFirst({ where: { id: creditId, organizacionId } });
 
     if (!credit) {
       throw new AppError('Crédito no encontrado', 404);
@@ -260,8 +266,8 @@ export class CreditService {
       throw new AppError('Este crédito ya fue utilizado completamente', 400);
     }
 
-    const debt = await prisma.debt.findUnique({
-      where: { id: data.debtId },
+    const debt = await prisma.debt.findFirst({
+      where: { id: data.debtId, organizacionId },
       include: {
         supplier: {
           select: { id: true, companyName: true, taxId: true, phone: true }
@@ -271,6 +277,10 @@ export class CreditService {
 
     if (!debt) {
       throw new AppError('Deuda no encontrada', 404);
+    }
+
+    if (credit.supplierId !== debt.supplierId) {
+      throw new AppError('El crédito y la deuda pertenecen a proveedores distintos', 400);
     }
 
     if (debt.status === 'PAID' || Number(debt.remainingAmount) <= 0) {
@@ -375,12 +385,13 @@ export class CreditService {
   async revertConsumedCreditIntoDebts(
     supplierId: number,
     amountToRevert: number,
-    tx: Prisma.TransactionClient
+    tx: Prisma.TransactionClient,
+    organizacionId?: number
   ): Promise<void> {
     if (amountToRevert <= 0) return;
     let left = amountToRevert;
     const debts = await tx.debt.findMany({
-      where: { supplierId, surplusAmountAtCreation: { gt: 0 } },
+      where: { supplierId, ...(organizacionId ? { organizacionId } : {}), surplusAmountAtCreation: { gt: 0 } },
       orderBy: { id: 'desc' }
     });
     for (const d of debts) {
@@ -413,16 +424,21 @@ export class CreditService {
   async releaseCreditsForPayment(
     paymentId: number,
     supplierId: number,
-    tx: Prisma.TransactionClient
+    tx: Prisma.TransactionClient,
+    organizacionId?: number
   ): Promise<void> {
-    const credits = await tx.credit.findMany({ where: { paymentId } });
+    const credits = await tx.credit.findMany({
+      where: { paymentId, ...(organizacionId ? { organizacionId } : {}) }
+    });
     for (const c of credits) {
       const consumed = Number(c.amount) - Number(c.remaining);
       if (consumed > 0) {
-        await this.revertConsumedCreditIntoDebts(supplierId, consumed, tx);
+        await this.revertConsumedCreditIntoDebts(supplierId, consumed, tx, organizacionId);
       }
     }
-    await tx.credit.deleteMany({ where: { paymentId } });
+    await tx.credit.deleteMany({
+      where: { paymentId, ...(organizacionId ? { organizacionId } : {}) }
+    });
   }
 
   /**
@@ -431,11 +447,22 @@ export class CreditService {
    */
   async recalculateCreditsForDebt(
     debtId: number,
-    tx?: Prisma.TransactionClient
+    tx?: Prisma.TransactionClient,
+    organizacionId?: number
   ): Promise<void> {
     const client = tx ?? prisma;
 
-    const debt = await client.debt.findUnique({
+    const debt = organizacionId
+      ? await client.debt.findFirst({
+          where: { id: debtId, organizacionId },
+          include: {
+            payments: {
+              where: { deletedAt: null },
+              orderBy: { createdAt: 'desc' }
+            }
+          }
+        })
+      : await client.debt.findUnique({
       where: { id: debtId },
       include: {
         payments: {
@@ -452,11 +479,14 @@ export class CreditService {
     const effectiveDebt = Number(debt.initialAmount) - surplus;
     const realExcess = Math.max(0, totalPaid - effectiveDebt);
 
-    await client.credit.deleteMany({ where: { originDebtId: debtId } });
+    await client.credit.deleteMany({
+      where: { originDebtId: debtId, ...(organizacionId ? { organizacionId } : {}) }
+    });
 
     if (realExcess > 0 && debt.payments.length > 0) {
       await client.credit.create({
         data: {
+          organizacionId: (debt as any).organizacionId,
           supplierId: debt.supplierId,
           originDebtId: debtId,
           paymentId: debt.payments[0].id,
@@ -479,12 +509,13 @@ export class CreditService {
    */
   async reconcileSupplierCredits(
     supplierId: number,
-    tx?: Prisma.TransactionClient
+    tx?: Prisma.TransactionClient,
+    organizacionId?: number
   ): Promise<void> {
     const client = tx ?? prisma;
 
     const debts = await client.debt.findMany({
-      where: { supplierId },
+      where: { supplierId, ...(organizacionId ? { organizacionId } : {}) },
       include: {
         payments: {
           where: { deletedAt: null },
@@ -494,6 +525,9 @@ export class CreditService {
       },
       orderBy: { createdAt: 'asc' }
     });
+
+    const resolvedOrgId =
+      organizacionId ?? (debts[0] as any)?.organizacionId ?? undefined;
 
     // Calcular exceso real por deuda
     interface DebtCredit {
@@ -519,13 +553,16 @@ export class CreditService {
     }
 
     // Borrar créditos existentes
-    await client.credit.deleteMany({ where: { supplierId } });
+    await client.credit.deleteMany({
+      where: { supplierId, ...(resolvedOrgId ? { organizacionId: resolvedOrgId } : {}) }
+    });
 
     // Crear nuevos créditos
     const createdCredits: { id: number; amount: number; remaining: number }[] = [];
     for (const c of creditsToCreate) {
       const created = await client.credit.create({
         data: {
+          organizacionId: resolvedOrgId as number,
           supplierId,
           originDebtId: c.debtId,
           paymentId: c.paymentId,

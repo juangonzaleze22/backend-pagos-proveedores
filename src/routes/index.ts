@@ -8,11 +8,18 @@ import paymentRoutes from './payment.routes';
 import creditRoutes from './credit.routes';
 import reportRoutes from './report.routes';
 import brandingRoutes from './branding.routes';
+import superadminRoutes from './superadmin.routes';
+import suscripcionRoutes from './suscripcion.routes';
 
-const router = Router();
+const router: Router = Router();
 
 router.use('/auth', authRoutes);
 router.use('/branding', brandingRoutes);
+router.use('/superadmin', superadminRoutes);
+router.use('/subscription', suscripcionRoutes);
+
+// Cada router operativo aplica authenticate + requireOrganization
+// (las rutas públicas de archivos deben quedar antes de authenticate).
 router.use('/users', userRoutes);
 router.use('/suppliers', supplierRoutes);
 router.use('/orders', orderRoutes);
@@ -22,4 +29,3 @@ router.use('/credits', creditRoutes);
 router.use('/reports', reportRoutes);
 
 export default router;
-

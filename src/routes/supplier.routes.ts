@@ -1,15 +1,16 @@
 import { Router } from 'express';
 import { SupplierController } from '../controllers/supplier.controller';
-import { authenticate, authorize } from '../middleware/auth.middleware';
+import { requireActiveSubscription } from '../middleware/subscription.middleware';
+import { authenticate, authorize, requireOrganization } from '../middleware/auth.middleware';
 import { body, param } from 'express-validator';
 import { validate } from '../middleware/validation.middleware';
 import { uploadInvoiceMultiple, handleMulterError } from '../config/multer';
 
-const router = Router();
+const router: Router = Router();
 const supplierController = new SupplierController();
 
 // Todas las rutas requieren autenticación
-router.use(authenticate);
+router.use(authenticate, requireOrganization, requireActiveSubscription);
 
 router.post(
   '/',

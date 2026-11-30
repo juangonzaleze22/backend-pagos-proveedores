@@ -11,13 +11,11 @@ const paymentService = new PaymentService();
 const creditService = new CreditService();
 
 export class ReportService {
-  async getDashboardStats(): Promise<DashboardStats> {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
+  async getDashboardStats(organizacionId: number): Promise<DashboardStats> {
     // Pagos pendientes (deudas con estado PENDING o PARTIALLY_PAID)
     const pendingDebts = await prisma.debt.count({
       where: {
+        organizacionId,
         status: {
           in: ['PENDING', 'PARTIALLY_PAID']
         }
@@ -27,15 +25,17 @@ export class ReportService {
     // Pagos procesados (total de pagos activos, excluyendo eliminados)
     const processedPayments = await prisma.payment.count({
       where: {
+        organizacionId,
         deletedAt: null
       }
     });
 
     // Total proveedores
-    const totalSuppliers = await prisma.supplier.count();
+    const totalSuppliers = await prisma.supplier.count({ where: { organizacionId } });
 
     // Total deuda (suma de remainingAmount de todas las deudas)
     const debts = await prisma.debt.findMany({
+      where: { organizacionId },
       select: {
         remainingAmount: true
       }
@@ -55,6 +55,7 @@ export class ReportService {
 
   async getSupplierDetailedReport(
     supplierId: number,
+    organizacionId: number,
     startDate?: Date,
     endDate?: Date
   ): Promise<SupplierDetailedReport> {
@@ -66,7 +67,7 @@ export class ReportService {
 
       // Obtener proveedor
       console.log('🔍 Obteniendo información del proveedor...');
-      const supplier = await supplierService.getSupplierById(supplierId);
+      const supplier = await supplierService.getSupplierById(supplierId, organizacionId);
       if (!supplier) {
         console.error(`❌ Proveedor ${supplierId} no encontrado`);
         throw new Error('Proveedor no encontrado');
@@ -75,7 +76,7 @@ export class ReportService {
 
       // Obtener todas las deudas del proveedor (incluyendo pagos eliminados para historial completo)
       console.log('🔍 Obteniendo deudas del proveedor...');
-      const debtsResult = await debtService.getDebtsBySupplier(supplierId, { 
+      const debtsResult = await debtService.getDebtsBySupplier(supplierId, organizacionId, { 
         limit: 1000,
         includeDeletedPayments: true // Incluir pagos eliminados en el reporte
       });
@@ -85,7 +86,7 @@ export class ReportService {
       // Calcular estadísticas basadas en TODOS los pagos ACTIVOS del proveedor (con filtros de fecha si se proporcionan)
       // IMPORTANTE: Excluir pagos eliminados de las estadísticas
       // Esto es para mostrar estadísticas generales del periodo
-      const allPaymentsResult = await paymentService.getPaymentsBySupplier(supplierId, { 
+      const allPaymentsResult = await paymentService.getPaymentsBySupplier(supplierId, organizacionId, { 
         limit: 10000,
         startDate: startDate,
         endDate: endDate,
@@ -110,7 +111,7 @@ export class ReportService {
 
       // Obtener créditos disponibles del proveedor
       console.log('🔍 Obteniendo créditos del proveedor...');
-      const creditsResult = await creditService.listCredits({ supplierId, limit: 1000 });
+      const creditsResult = await creditService.listCredits(organizacionId, { supplierId, limit: 1000 });
       console.log(`✅ Créditos obtenidos: ${creditsResult.data.length}, total disponible: $${creditsResult.summary.totalAvailable.toFixed(2)}`);
 
       return {
@@ -137,21 +138,22 @@ export class ReportService {
    */
   async getSupplierPaymentReportData(
     supplierId: number,
+    organizacionId: number,
     startDate?: Date,
     endDate?: Date
   ): Promise<SupplierDetailedReport> {
-    const supplier = await supplierService.getSupplierById(supplierId);
+    const supplier = await supplierService.getSupplierById(supplierId, organizacionId);
     if (!supplier) {
       throw new Error('Proveedor no encontrado');
     }
 
-    const debtsResult = await debtService.getDebtsBySupplier(supplierId, {
+    const debtsResult = await debtService.getDebtsBySupplier(supplierId, organizacionId, {
       limit: 1000,
       includeDeletedPayments: true
     });
     const debts = debtsResult.data;
 
-    const paymentsResult = await paymentService.getPaymentsBySupplier(supplierId, {
+    const paymentsResult = await paymentService.getPaymentsBySupplier(supplierId, organizacionId, {
       limit: 10000,
       startDate,
       endDate,

@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import { CreditController } from '../controllers/credit.controller';
-import { authenticate, authorize } from '../middleware/auth.middleware';
+import { requireActiveSubscription } from '../middleware/subscription.middleware';
+import { authenticate, authorize, requireOrganization } from '../middleware/auth.middleware';
 import { body, param } from 'express-validator';
 import { validate } from '../middleware/validation.middleware';
 
-const router = Router();
+const router: Router = Router();
 const creditController = new CreditController();
 
-router.use(authenticate);
+router.use(authenticate, requireOrganization, requireActiveSubscription);
 
 router.get(
   '/',

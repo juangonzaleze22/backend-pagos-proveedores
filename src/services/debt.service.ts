@@ -101,9 +101,9 @@ export class DebtService {
     }
   }
 
-  async getDebtById(id: number): Promise<DebtResponse | null> {
-    const debt = await prisma.debt.findUnique({
-      where: { id },
+  async getDebtById(id: number, organizacionId: number): Promise<DebtResponse | null> {
+    const debt = await prisma.debt.findFirst({
+      where: { id, organizacionId },
       include: {
         supplier: {
           select: {
@@ -151,7 +151,7 @@ export class DebtService {
 
     // Obtener el número secuencial de esta deuda para el proveedor
     const allDebtsForSupplier = await prisma.debt.findMany({
-      where: { supplierId: debt.supplierId },
+      where: { supplierId: debt.supplierId, organizacionId },
       orderBy: { createdAt: 'asc' },
       select: { id: true }
     });
@@ -202,6 +202,7 @@ export class DebtService {
 
   async getDebtsBySupplier(
     supplierId: number,
+    organizacionId: number,
     params?: SearchParams & PaginationParams & { includeDeletedPayments?: boolean }
   ): Promise<PaginatedResponse<DebtResponse>> {
     const page = params?.page || 1;
@@ -217,7 +218,8 @@ export class DebtService {
     });
 
     const where: any = {
-      supplierId
+      supplierId,
+      organizacionId
     };
 
     if (params?.status) {
@@ -296,7 +298,7 @@ export class DebtService {
     let allDebtsForSupplier: any[] = [];
     try {
       allDebtsForSupplier = await prisma.debt.findMany({
-        where: { supplierId },
+        where: { supplierId, organizacionId },
         orderBy: { createdAt: 'asc' },
         select: { id: true }
       });
@@ -361,13 +363,14 @@ export class DebtService {
   }
 
   async getAllDebts(
+    organizacionId: number,
     params?: SearchParams & PaginationParams
   ): Promise<PaginatedResponse<DebtResponse>> {
     const page = params?.page || 1;
     const limit = params?.limit || 10;
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: any = { organizacionId };
 
     if (params?.status) {
       where.status = params.status;
@@ -429,7 +432,7 @@ export class DebtService {
     const supplierIds = [...new Set(debts.map((d: any) => d.supplierId))];
     for (const supplierId of supplierIds) {
       const supplierDebts = await prisma.debt.findMany({
-        where: { supplierId },
+        where: { supplierId, organizacionId },
         orderBy: { createdAt: 'asc' },
         select: { id: true }
       });
@@ -488,6 +491,7 @@ export class DebtService {
    */
   async updateDebt(
     debtId: number,
+    organizacionId: number,
     data: {
       initialAmount?: number;
       dueDate?: Date;
@@ -498,8 +502,8 @@ export class DebtService {
       console.log(`🔄 Actualizando deuda ${debtId} con datos:`, data);
 
       // 1. Obtener la deuda actual con sus pagos
-      const currentDebt = await prisma.debt.findUnique({
-        where: { id: debtId },
+      const currentDebt = await prisma.debt.findFirst({
+        where: { id: debtId, organizacionId },
         include: {
           supplier: {
             select: {
@@ -648,6 +652,7 @@ export class DebtService {
       const allDebtsForSupplier = await prisma.debt.findMany({
         where: {
           supplierId: currentDebt.supplierId,
+          organizacionId,
           // Solo contar deudas con remainingAmount > 0
         },
         select: {
@@ -685,7 +690,7 @@ export class DebtService {
 
       // 10. Construir respuesta
       const allDebtsForSupplierNumber = await prisma.debt.findMany({
-        where: { supplierId: currentDebt.supplierId },
+        where: { supplierId: currentDebt.supplierId, organizacionId },
         orderBy: { createdAt: 'asc' },
         select: { id: true }
       });
@@ -738,10 +743,10 @@ export class DebtService {
    * Recalcula el totalDebt del proveedor después de eliminar.
    * Todo se ejecuta en una transacción para evitar estados inconsistentes.
    */
-  async deleteDebt(debtId: number): Promise<void> {
+  async deleteDebt(debtId: number, organizacionId: number): Promise<void> {
     await prisma.$transaction(async (tx: any) => {
-      const debt = await tx.debt.findUnique({
-        where: { id: debtId },
+      const debt = await tx.debt.findFirst({
+        where: { id: debtId, organizacionId },
         select: { id: true, supplierId: true }
       });
 
@@ -763,7 +768,7 @@ export class DebtService {
 
       // 3. Recalcular totalDebt del proveedor (suma de remainingAmount de sus deudas restantes)
       const remainingDebts = await tx.debt.findMany({
-        where: { supplierId: debt.supplierId },
+        where: { supplierId: debt.supplierId, organizacionId },
         select: { remainingAmount: true }
       });
 

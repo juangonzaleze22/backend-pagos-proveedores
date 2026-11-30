@@ -2,30 +2,32 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { DebtService } from '../services/debt.service';
 import { PaymentService } from '../services/payment.service';
 import { CreditService } from '../services/credit.service';
-import { authenticate, authorize } from '../middleware/auth.middleware';
+import { requireActiveSubscription } from '../middleware/subscription.middleware';
+import { authenticate, authorize, requireOrganization, getOrganizationId } from '../middleware/auth.middleware';
 import { param, body } from 'express-validator';
 import { validate } from '../middleware/validation.middleware';
 import { AppError } from '../middleware/error.middleware';
+import { clampLimit, clampPage } from '../utils/pagination';
 import prisma from '../config/database';
 
-const router = Router();
+const router: Router = Router();
 const debtService = new DebtService();
 const paymentService = new PaymentService();
 const creditService = new CreditService();
 
-router.use(authenticate);
+router.use(authenticate, requireOrganization, requireActiveSubscription);
 
 router.get(
   '/',
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const status = req.query.status as any;
       const startDate = req.query.startDate ? new Date(req.query.startDate as string) : undefined;
       const endDate = req.query.endDate ? new Date(req.query.endDate as string) : undefined;
 
-      const result = await debtService.getAllDebts({
+      const result = await debtService.getAllDebts(getOrganizationId(req), {
         page,
         limit,
         status,
@@ -50,13 +52,13 @@ router.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const supplierId = parseInt(req.params.supplierId);
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const status = req.query.status as any;
       const startDate = req.query.startDate ? new Date(req.query.startDate as string) : undefined;
       const endDate = req.query.endDate ? new Date(req.query.endDate as string) : undefined;
 
-      const result = await debtService.getDebtsBySupplier(supplierId, {
+      const result = await debtService.getDebtsBySupplier(supplierId, getOrganizationId(req), {
         page,
         limit,
         status,
@@ -86,8 +88,8 @@ router.get(
         throw new AppError('ID de deuda inválido', 400);
       }
 
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const includeDeleted = req.query.includeDeleted === 'true';
       
       // Parsear fechas correctamente (formato YYYY-MM-DD)
@@ -116,9 +118,11 @@ router.get(
         }
       }
 
+      const organizacionId = getOrganizationId(req);
+
       // Verificar que la deuda existe y obtener información completa (incl. surplusAmountAtCreation)
-      const debtRow = await prisma.debt.findUnique({
-        where: { id: debtId },
+      const debtRow = await prisma.debt.findFirst({
+        where: { id: debtId, organizacionId },
         select: {
           id: true,
           orderId: true,
@@ -142,7 +146,7 @@ router.get(
       }
 
       // Obtener pagos paginados (puede incluir eliminados si includeDeleted=true)
-      const result = await paymentService.getPaymentsByDebt(debtId, {
+      const result = await paymentService.getPaymentsByDebt(debtId, organizacionId, {
         page,
         limit,
         startDate,
@@ -152,7 +156,7 @@ router.get(
 
       // Obtener TODOS los pagos ACTIVOS de la deuda (sin paginación) para calcular estadísticas
       // IMPORTANTE: Las estadísticas SIEMPRE excluyen pagos eliminados
-      const allPaymentsResult = await paymentService.getPaymentsByDebt(debtId, {
+      const allPaymentsResult = await paymentService.getPaymentsByDebt(debtId, organizacionId, {
         limit: 10000,
         startDate,
         endDate,
@@ -164,11 +168,14 @@ router.get(
       const averagePayment = paymentCount > 0 ? totalPaid / paymentCount : 0;
 
       // Saldo excedente del proveedor (créditos disponibles)
-      const totalCreditAvailable = await creditService.getTotalAvailableCredit(debtRow.supplierId);
+      const totalCreditAvailable = await creditService.getTotalAvailableCredit(
+        debtRow.supplierId,
+        organizacionId
+      );
 
       // Número secuencial de la deuda para este proveedor
       const allDebtIds = await prisma.debt.findMany({
-        where: { supplierId: debtRow.supplierId },
+        where: { supplierId: debtRow.supplierId, organizacionId },
         orderBy: { createdAt: 'asc' },
         select: { id: true }
       });
@@ -214,7 +221,7 @@ router.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const id = parseInt(req.params.id);
-      const debt = await debtService.getDebtById(id);
+      const debt = await debtService.getDebtById(id, getOrganizationId(req));
 
       if (!debt) {
         return res.status(404).json({
@@ -292,8 +299,7 @@ router.put(
         updateData.title = req.body.title === '' || req.body.title === null ? null : req.body.title;
       }
 
-      console.log(`Actualizando deuda ${id} con datos:`, updateData);
-      const updatedDebt = await debtService.updateDebt(id, updateData);
+      const updatedDebt = await debtService.updateDebt(id, getOrganizationId(req), updateData);
       console.log(`Deuda ${id} actualizada exitosamente`);
 
       res.json({
@@ -319,7 +325,7 @@ router.delete(
       if (isNaN(id)) {
         throw new AppError('ID de deuda inválido', 400);
       }
-      await debtService.deleteDebt(id);
+      await debtService.deleteDebt(id, getOrganizationId(req));
       console.log(`✅ [DELETE] Deuda ${id} eliminada, enviando respuesta`);
       res.json({
         success: true,

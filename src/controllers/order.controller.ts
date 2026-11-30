@@ -1,11 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
 import { OrderService } from '../services/order.service';
 import { AppError } from '../middleware/error.middleware';
+import { getOrganizationId } from '../middleware/auth.middleware';
 import path from 'path';
 import fs from 'fs';
 import prisma from '../config/database';
 import { env } from '../config/env';
 import { getInvoiceFileNames, parseInvoiceFilenameFromUrl } from '../utils/invoiceUrls';
+import { verifyFileToken } from '../utils/fileTokens';
+import { clampLimit, clampPage } from '../utils/pagination';
 
 const orderService = new OrderService();
 
@@ -36,6 +39,7 @@ export class OrderController {
       const order = await orderService.createOrder(
         orderData as any,
         req.user.userId,
+        getOrganizationId(req),
         fileList.map((f) => f.filename),
         fileList.map((f) => f.path)
       );
@@ -68,10 +72,10 @@ export class OrderController {
 
   async getAll(req: Request, res: Response, next: NextFunction) {
     try {
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
 
-      const result = await orderService.getAllOrders({ page, limit });
+      const result = await orderService.getAllOrders(getOrganizationId(req), { page, limit });
 
       res.json({
         success: true,
@@ -86,7 +90,7 @@ export class OrderController {
   async getById(req: Request, res: Response, next: NextFunction) {
     try {
       const id = parseInt(req.params.id);
-      const order = await orderService.getOrderById(id);
+      const order = await orderService.getOrderById(id, getOrganizationId(req));
 
       if (!order) {
         throw new AppError('Pedido no encontrado', 404);
@@ -104,10 +108,10 @@ export class OrderController {
   async getBySupplier(req: Request, res: Response, next: NextFunction) {
     try {
       const supplierId = parseInt(req.params.supplierId);
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
 
-      const result = await orderService.getOrdersBySupplier(supplierId, { page, limit });
+      const result = await orderService.getOrdersBySupplier(supplierId, getOrganizationId(req), { page, limit });
 
       res.json({
         success: true,
@@ -167,8 +171,7 @@ export class OrderController {
           .filter((name: string | null): name is string => name != null);
       }
 
-      console.log(`Actualizando orden ${id} con datos:`, updateData);
-      const updatedOrder = await orderService.updateOrder(id, updateData);
+      const updatedOrder = await orderService.updateOrder(id, getOrganizationId(req), updateData);
       console.log(`Orden ${id} actualizada exitosamente`);
 
       res.json({
@@ -198,7 +201,7 @@ export class OrderController {
 
       const order = await prisma.order.findUnique({
         where: { id },
-        select: { invoiceFiles: true }
+        select: { invoiceFiles: true, organizacionId: true }
       });
 
       if (!order) {
@@ -217,7 +220,19 @@ export class OrderController {
         throw new AppError('Archivo de factura no encontrado', 404);
       }
 
-      const filePath = path.resolve(env.UPLOAD_PATH, 'invoice', fileNameToServe);
+      const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+      if (!verifyFileToken(token, 'invoice', id, fileNameToServe)) {
+        throw new AppError('Enlace de factura inválido o expirado', 403);
+      }
+
+      const primaryPath = path.resolve(
+        env.UPLOAD_PATH,
+        `org-${order.organizacionId}`,
+        'invoice',
+        fileNameToServe
+      );
+      const legacyPath = path.resolve(env.UPLOAD_PATH, 'invoice', fileNameToServe);
+      const filePath = fs.existsSync(primaryPath) ? primaryPath : legacyPath;
       if (!fs.existsSync(filePath)) {
         throw new AppError('Archivo de factura no encontrado', 404);
       }

@@ -28,10 +28,21 @@ export interface LoginDTO {
 
 export interface AuthResponse {
   token: string;
+  mfaRequired?: boolean;
   user: {
     id: number;
     email: string;
     nombre: string;
+    activo: boolean;
+    mustChangePassword: boolean;
+    mfaEnabled: boolean;
+    organizacionId: number | null;
+    organizacion: {
+      id: number;
+      nombre: string;
+      estado: OrganizacionEstado;
+      suscripcion: SuscripcionResumen | null;
+    } | null;
     rol: {
       id: number;
       nombre: string;
@@ -43,10 +54,206 @@ export interface UserResponse {
   id: number;
   email: string;
   nombre: string;
+  activo: boolean;
+  organizacionId: number | null;
   rol: {
     id: number;
     nombre: string;
   };
+}
+
+// Organización / plataforma
+export type OrganizacionEstado = 'ACTIVA' | 'SUSPENDIDA';
+
+export interface CreateOrganizacionDTO {
+  nombre: string;
+  rif?: string;
+  emailContacto?: string;
+  telefono?: string;
+  adminNombre: string;
+  adminEmail: string;
+  adminPassword?: string;
+  suscripcion?: CreateSuscripcionDTO;
+}
+
+export interface UpdateOrganizacionDTO {
+  nombre?: string;
+  rif?: string | null;
+  emailContacto?: string | null;
+  telefono?: string | null;
+  estado?: OrganizacionEstado;
+}
+
+export interface OrganizacionMetrics {
+  usuarios: number;
+  proveedores: number;
+}
+
+export type SuscripcionEstadoSemaforo =
+  | 'SIN_CONFIGURAR'
+  | 'AL_DIA'
+  | 'POR_VENCER'
+  | 'EN_GRACIA'
+  | 'PENDIENTE_VALIDACION'
+  | 'VENCIDA'
+  | 'ADMIN_SUSPENDIDA';
+
+export type SuscripcionAcceso = 'COMPLETO' | 'SOLO_LECTURA';
+
+export type SuscripcionPagoEstado = 'PENDIENTE' | 'APROBADO' | 'RECHAZADO';
+export type SuscripcionPagoMetodo = 'ZELLE' | 'TRANSFER' | 'PAGO_MOVIL' | 'CASH' | 'OTRO';
+
+export interface SuscripcionResumen {
+  id: number | null;
+  monto: number;
+  moneda: string;
+  fechaInicio: Date | null;
+  fechaProximoPago: Date | null;
+  diasGracia: number;
+  diasAviso: number;
+  estadoSemaforo: SuscripcionEstadoSemaforo;
+  acceso: SuscripcionAcceso;
+  diasParaVencimiento: number | null;
+  pagoPendiente: boolean;
+}
+
+export interface SuscripcionMetodoPagoInput {
+  tipo: SuscripcionPagoMetodo;
+  banco?: string;
+  cuenta?: string;
+  titular?: string;
+  cedula?: string;
+  telefono?: string;
+  email?: string;
+  instrucciones?: string;
+  activo?: boolean;
+}
+
+export interface SuscripcionMetodoPagoResponse extends SuscripcionMetodoPagoInput {
+  id: number;
+  activo: boolean;
+}
+
+export interface SuscripcionPagoResponse {
+  id: number;
+  organizacionId: number;
+  organizacionNombre?: string;
+  monto: number;
+  moneda: string;
+  tasaCambio: number | null;
+  montoBs: number | null;
+  fechaPago: Date;
+  metodo: SuscripcionPagoMetodo;
+  metodoPagoId: number | null;
+  referencia: string | null;
+  nota: string | null;
+  comprobantes: string[];
+  estado: SuscripcionPagoEstado;
+  periodoDesde: Date | null;
+  periodoHasta: Date | null;
+  revisadoPor: number | null;
+  revisadoPorUser?: {
+    id: number;
+    nombre: string;
+    email: string;
+  } | null;
+  revisadoAt: Date | null;
+  motivoRechazo: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface CreateSuscripcionPagoDTO {
+  monto: number;
+  fechaPago: Date | string;
+  metodo: SuscripcionPagoMetodo;
+  metodoPagoId?: number;
+  referencia?: string;
+  nota?: string;
+}
+
+export interface UpdateSuscripcionDTO {
+  monto?: number;
+  moneda?: string;
+  fechaProximoPago?: Date | string;
+  diasGracia?: number;
+  diasAviso?: number;
+}
+
+export interface CreateSuscripcionDTO {
+  monto: number;
+  moneda?: string;
+  fechaInicio?: Date | string;
+  fechaProximoPago: Date | string;
+  diasGracia?: number;
+  diasAviso?: number;
+}
+
+export interface OrganizacionAdminSummary {
+  id: number;
+  nombre: string;
+  email: string;
+  activo: boolean;
+}
+
+export interface OrganizacionResponse {
+  id: number;
+  nombre: string;
+  rif: string | null;
+  emailContacto: string | null;
+  telefono: string | null;
+  estado: OrganizacionEstado;
+  adminPrincipal: OrganizacionAdminSummary | null;
+  metrics: OrganizacionMetrics;
+  suscripcion: SuscripcionResumen;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface OrganizacionUserResponse extends UserResponse {
+  createdAt: Date;
+}
+
+export interface OrganizacionDetailResponse extends OrganizacionResponse {
+  usuarios: OrganizacionUserResponse[];
+  branding: {
+    appName: string;
+    companyName: string;
+    primaryColor: string;
+    accentColor: string;
+    logoPath: string | null;
+  } | null;
+}
+
+export interface OnboardingUserCredential {
+  nombre: string;
+  email: string;
+  rolNombre: 'ADMINISTRADOR' | 'SUPERVISOR' | 'CAJERO';
+  temporaryPassword: string;
+}
+
+export interface OnboardingCredentials {
+  organizacionId: number;
+  organizacionNombre: string;
+  adminNombre: string;
+  adminEmail: string;
+  temporaryPassword: string;
+  loginUrl: string;
+  createdAt: Date;
+  usuarios: OnboardingUserCredential[];
+}
+
+export interface CreateOrganizationUserDTO {
+  nombre: string;
+  email: string;
+  rolNombre: 'ADMINISTRADOR' | 'SUPERVISOR' | 'CAJERO';
+  password?: string;
+}
+
+export interface UpdateOrganizationUserDTO {
+  nombre?: string;
+  rolNombre?: 'ADMINISTRADOR' | 'SUPERVISOR' | 'CAJERO';
+  activo?: boolean;
 }
 
 // Supplier Types

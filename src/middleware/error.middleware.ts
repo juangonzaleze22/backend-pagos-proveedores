@@ -48,10 +48,13 @@ export const errorHandler = (
   }
 
   const statusCode = err.statusCode || (err instanceof AppError ? err.statusCode : 500);
-  const message = err.message || 'Error interno del servidor';
+  const rawMessage = err.message || 'Error interno del servidor';
+  const isProduction = process.env.NODE_ENV === 'production';
+  // Nunca exponer detalles internos (Prisma, rutas, SQL) en errores 5xx.
+  const message = statusCode >= 500 && isProduction ? 'Error interno del servidor' : rawMessage;
 
-  // Log del error
-  logger.error(`Error ${statusCode}: ${message}`, {
+  // Log del error (siempre con detalle en el servidor)
+  logger.error(`Error ${statusCode}: ${rawMessage}`, {
     path: req.path,
     method: req.method,
     stack: process.env.NODE_ENV === 'development' ? err.stack : undefined

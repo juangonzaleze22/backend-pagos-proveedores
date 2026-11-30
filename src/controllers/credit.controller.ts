@@ -1,17 +1,19 @@
 import { Request, Response, NextFunction } from 'express';
 import { CreditService } from '../services/credit.service';
 import { AppError } from '../middleware/error.middleware';
+import { getOrganizationId } from '../middleware/auth.middleware';
+import { clampLimit, clampPage } from '../utils/pagination';
 
 const creditService = new CreditService();
 
 export class CreditController {
   async listCredits(req: Request, res: Response, next: NextFunction) {
     try {
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const status = req.query.status as string | undefined;
 
-      const result = await creditService.listCredits({ page, limit, status });
+      const result = await creditService.listCredits(getOrganizationId(req), { page, limit, status });
 
       res.json({
         success: true,
@@ -32,7 +34,7 @@ export class CreditController {
         throw new AppError('ID de crédito inválido', 400);
       }
 
-      const credit = await creditService.getCreditById(id);
+      const credit = await creditService.getCreditById(id, getOrganizationId(req));
 
       if (!credit) {
         throw new AppError('Crédito no encontrado', 404);
@@ -57,7 +59,7 @@ export class CreditController {
 
       const { debtId, amount } = req.body;
 
-      const result = await creditService.applyCredit(creditId, {
+      const result = await creditService.applyCredit(creditId, getOrganizationId(req), {
         debtId: parseInt(debtId),
         amount: parseFloat(amount)
       });

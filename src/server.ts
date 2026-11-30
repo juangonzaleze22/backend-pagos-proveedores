@@ -22,8 +22,18 @@ process.on('unhandledRejection', (reason, promise) => {
 });
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
+const IS_PRODUCTION = (process.env.NODE_ENV || 'development') === 'production';
 
 console.log('PORT ==>>', PORT);
+
+function isDestructiveBootstrapAllowed(flagName: string, envVar: string): boolean {
+  if (!IS_PRODUCTION) return true;
+  if (process.env[envVar] === 'true') return true;
+  console.warn(
+    `⚠️ [${flagName}] Bloqueado en producción. Si realmente lo necesitas, define ${envVar}=true.`
+  );
+  return false;
+}
 
 // Sincronizar schema con la BD al arrancar (útil en Hostinger sin consola).
 // Actívalo en el panel: RUN_DB_PUSH_ON_START = true
@@ -31,6 +41,9 @@ console.log('PORT ==>>', PORT);
 function runDbPushIfEnabled() {
   if (process.env.RUN_DB_PUSH_ON_START !== 'true') {
     console.log('[DB_PUSH] Omitido (RUN_DB_PUSH_ON_START != "true").');
+    return;
+  }
+  if (!isDestructiveBootstrapAllowed('DB_PUSH', 'ALLOW_DB_PUSH_IN_PRODUCTION')) {
     return;
   }
 
@@ -77,6 +90,9 @@ function runDbPushIfEnabled() {
 async function runSeedIfEnabled() {
   if (process.env.RUN_SEED_ON_START !== 'true') {
     console.log('[SEED] Omitido (RUN_SEED_ON_START != "true").');
+    return;
+  }
+  if (!isDestructiveBootstrapAllowed('SEED', 'SEED_ALLOW_IN_PRODUCTION')) {
     return;
   }
 

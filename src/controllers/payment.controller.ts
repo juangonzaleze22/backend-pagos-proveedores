@@ -1,10 +1,13 @@
 import { Request, Response, NextFunction } from 'express';
 import { PaymentService } from '../services/payment.service';
 import { AppError } from '../middleware/error.middleware';
+import { getOrganizationId } from '../middleware/auth.middleware';
 import path from 'path';
 import fs from 'fs';
 import prisma from '../config/database';
 import { getReceiptFileNames, parseReceiptFilenameFromUrl, buildReceiptUrl } from '../utils/receiptUrls';
+import { verifyFileToken } from '../utils/fileTokens';
+import { clampLimit, clampPage } from '../utils/pagination';
 import { env } from '../config/env';
 import { brandingService } from '../services/branding.service';
 
@@ -13,27 +16,15 @@ const paymentService = new PaymentService();
 export class PaymentController {
   async create(req: Request, res: Response, next: NextFunction) {
     try {
-      console.log('🎯 PaymentController.create - Iniciando...');
-      console.log('User:', req.user ? req.user.email : 'No autenticado');
-      
       if (!req.user) {
-        console.log('❌ Usuario no autenticado');
         return res.status(401).json({
           success: false,
           message: 'Usuario no autenticado'
         });
       }
 
-      console.log('Body recibido (FormData):', req.body);
-      console.log('🔍 Campos BS/USD recibidos:', {
-        exchangeRate: req.body.exchangeRate,
-        amountInBolivares: req.body.amountInBolivares,
-        exchangeRateType: typeof req.body.exchangeRate,
-        amountInBolivaresType: typeof req.body.amountInBolivares
-      });
       const files = (req as any).files as Express.Multer.File[] | undefined;
       const fileList = Array.isArray(files) ? files : [];
-      console.log('Archivos recibidos:', fileList.length, fileList.map((f: any) => ({ filename: f.filename, path: f.path, size: f.size })));
 
       // Validar que los campos requeridos estén presentes
       if (!req.body.debtId || !req.body.supplierId || !req.body.amount) {
@@ -50,13 +41,6 @@ export class PaymentController {
       const amountInBolivaresValue = req.body.amountInBolivares && req.body.amountInBolivares !== '' 
         ? parseFloat(req.body.amountInBolivares) 
         : undefined;
-
-      console.log('💰 Valores procesados de BS/USD:', {
-        exchangeRate: exchangeRateValue,
-        amountInBolivares: amountInBolivaresValue,
-        exchangeRateIsValid: exchangeRateValue !== undefined && !isNaN(exchangeRateValue),
-        amountInBolivaresIsValid: amountInBolivaresValue !== undefined && !isNaN(amountInBolivaresValue)
-      });
 
       // cashierId: si se envía, se usa como createdBy; si no, se usa el usuario autenticado
       const cashierId = req.body.cashierId ? parseInt(req.body.cashierId) : undefined;
@@ -88,12 +72,10 @@ export class PaymentController {
       const receiptFileNames = fileList.map((f: any) => f.filename);
       const receiptFilePaths = fileList.map((f: any) => f.path);
 
-      console.log('📝 Datos del pago a procesar:', paymentData);
-      console.log('📎 Imágenes recibidas:', receiptFileNames.length, receiptFileNames);
-
       const payment = await paymentService.createPayment(
         paymentData,
         req.user.userId,
+        getOrganizationId(req),
         receiptFileNames,
         receiptFilePaths
       );
@@ -109,9 +91,7 @@ export class PaymentController {
         });
       }
     } catch (error: any) {
-      console.error('❌ Error en PaymentController.create:', error);
-      console.error('Stack:', error?.stack);
-      console.error('Error completo:', JSON.stringify(error, Object.getOwnPropertyNames(error)));
+      console.error('❌ Error en PaymentController.create:', error?.message || error);
 
       const createdFiles = (req as any).files as Express.Multer.File[] | undefined;
       if (Array.isArray(createdFiles) && createdFiles.length > 0) {
@@ -161,12 +141,12 @@ export class PaymentController {
   async getAll(req: Request, res: Response, next: NextFunction) {
     try {
       console.log('GET /api/payments - Iniciando...');
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const includeDeleted = req.query.includeDeleted === 'true';
 
       console.log('Obteniendo pagos con page:', page, 'limit:', limit, 'includeDeleted:', includeDeleted);
-      const result = await paymentService.getAllPayments({ page, limit, includeDeleted });
+      const result = await paymentService.getAllPayments(getOrganizationId(req), { page, limit, includeDeleted });
       console.log('Pagos obtenidos:', result.data.length);
 
       res.json({
@@ -201,7 +181,7 @@ export class PaymentController {
       }
 
       console.log(`🔍 Buscando pago con ID: ${id}, includeDeleted: ${includeDeleted}`);
-      const payment = await paymentService.getPaymentById(id, includeDeleted);
+      const payment = await paymentService.getPaymentById(id, getOrganizationId(req), includeDeleted);
 
       if (!payment) {
         console.error(`❌ Pago ${id} no encontrado`);
@@ -225,11 +205,11 @@ export class PaymentController {
   async getBySupplier(req: Request, res: Response, next: NextFunction) {
     try {
       const supplierId = parseInt(req.params.supplierId);
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const includeDeleted = req.query.includeDeleted === 'true';
 
-      const result = await paymentService.getPaymentsBySupplier(supplierId, { page, limit, includeDeleted });
+      const result = await paymentService.getPaymentsBySupplier(supplierId, getOrganizationId(req), { page, limit, includeDeleted });
 
       res.json({
         success: true,
@@ -244,8 +224,8 @@ export class PaymentController {
   async getByCashier(req: Request, res: Response, next: NextFunction) {
     try {
       const cashierId = parseInt(req.params.cashierId);
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const includeDeleted = req.query.includeDeleted === 'true';
       const startDate = req.query.startDate
         ? new Date(req.query.startDate as string)
@@ -259,7 +239,7 @@ export class PaymentController {
         throw new AppError('ID de cajero inválido', 400);
       }
 
-      const result = await paymentService.getPaymentsByCashier(cashierId, {
+      const result = await paymentService.getPaymentsByCashier(cashierId, getOrganizationId(req), {
         page,
         limit,
         includeDeleted,
@@ -287,7 +267,10 @@ export class PaymentController {
         throw new AppError('Número de confirmación requerido', 400);
       }
 
-      const payment = await paymentService.verifyZelleByConfirmationNumber({ confirmationNumber });
+      const payment = await paymentService.verifyZelleByConfirmationNumber(
+        { confirmationNumber },
+        getOrganizationId(req)
+      );
 
       if (!payment) {
         return res.status(404).json({
@@ -309,7 +292,7 @@ export class PaymentController {
   async searchByConfirmationNumber(req: Request, res: Response, next: NextFunction) {
     try {
       const query = req.query.q as string;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : 10;
+      const limit = req.query.limit ? clampLimit(req.query.limit, 10, 20) : 10;
 
       if (!query) {
         return res.json({
@@ -329,7 +312,11 @@ export class PaymentController {
       // Validar límite máximo
       const maxLimit = Math.min(limit, 20); // Máximo 20 resultados
 
-      const payments = await paymentService.searchPaymentsByConfirmationNumber(query, maxLimit);
+      const payments = await paymentService.searchPaymentsByConfirmationNumber(
+        query,
+        getOrganizationId(req),
+        maxLimit
+      );
 
       res.json({
         success: true,
@@ -343,8 +330,8 @@ export class PaymentController {
   async getByDebt(req: Request, res: Response, next: NextFunction) {
     try {
       const debtId = parseInt(req.params.debtId);
-      const page = req.query.page ? parseInt(req.query.page as string) : undefined;
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+      const page = req.query.page ? clampPage(req.query.page) : undefined;
+      const limit = req.query.limit ? clampLimit(req.query.limit) : undefined;
       const includeDeleted = req.query.includeDeleted === 'true';
       const startDate = req.query.startDate 
         ? new Date(req.query.startDate as string) 
@@ -357,7 +344,7 @@ export class PaymentController {
         throw new AppError('ID de deuda inválido', 400);
       }
 
-      const result = await paymentService.getPaymentsByDebt(debtId, {
+      const result = await paymentService.getPaymentsByDebt(debtId, getOrganizationId(req), {
         page,
         limit,
         startDate,
@@ -387,7 +374,7 @@ export class PaymentController {
 
       const payment = await prisma.payment.findUnique({
         where: { id },
-        select: { receiptFile: true, receiptFiles: true }
+        select: { receiptFile: true, receiptFiles: true, organizacionId: true }
       });
 
       if (!payment) {
@@ -407,8 +394,20 @@ export class PaymentController {
         throw new AppError('Archivo de comprobante no encontrado', 404);
       }
 
+      const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+      if (!verifyFileToken(token, 'receipt', id, fileNameToServe)) {
+        throw new AppError('Enlace de comprobante inválido o expirado', 403);
+      }
+
       const { env } = await import('../config/env');
-      const filePath = path.resolve(env.UPLOAD_PATH, 'receipt', fileNameToServe);
+      const primaryPath = path.resolve(
+        env.UPLOAD_PATH,
+        `org-${payment.organizacionId}`,
+        'receipt',
+        fileNameToServe
+      );
+      const legacyPath = path.resolve(env.UPLOAD_PATH, 'receipt', fileNameToServe);
+      const filePath = fs.existsSync(primaryPath) ? primaryPath : legacyPath;
 
       if (!fs.existsSync(filePath)) {
         console.error(`❌ Archivo no encontrado en: ${filePath}`);
@@ -464,6 +463,7 @@ export class PaymentController {
           paymentMethod: true,
           receiptFile: true,
           receiptFiles: true,
+          organizacionId: true,
           supplier: { select: { companyName: true } }
         }
       });
@@ -475,6 +475,11 @@ export class PaymentController {
       const fileNames = getReceiptFileNames(payment);
       if (fileNames.length === 0) {
         return res.status(404).send('No hay comprobante para este pago');
+      }
+
+      const previewToken = typeof req.query.token === 'string' ? req.query.token : undefined;
+      if (!verifyFileToken(previewToken, 'receipt', payment.id, fileNames[0])) {
+        return res.status(403).send('Enlace de vista previa inválido o expirado');
       }
 
       const baseUrl = (env.API_BASE_URL || '').replace(/\/$/, '') || `${req.protocol}://${req.get('host')}`;
@@ -490,7 +495,7 @@ export class PaymentController {
         month: 'short',
         day: 'numeric'
       });
-      const branding = await brandingService.getConfig().catch(() => null);
+      const branding = await brandingService.getOrgConfig(payment.organizacionId).catch(() => null);
       const companyName = branding?.companyName?.trim() || '';
 
       const title = `Comprobante de pago - ${payment.supplier.companyName}`;
@@ -631,7 +636,7 @@ export class PaymentController {
         }
       }
 
-      const updatedPayment = await paymentService.updatePayment(id, updateData);
+      const updatedPayment = await paymentService.updatePayment(id, getOrganizationId(req), updateData);
 
       console.log('✅ Pago actualizado exitosamente:', updatedPayment.id);
 
@@ -644,7 +649,6 @@ export class PaymentController {
       }
     } catch (error: any) {
       console.error('❌ Error en PaymentController.update:', error);
-      console.error('Stack:', error?.stack);
       
       // Si hay archivos subidos y hay error, eliminarlos
       const updateFiles = (req as any).files as Express.Multer.File[] | undefined;
@@ -684,13 +688,7 @@ export class PaymentController {
 
   async delete(req: Request, res: Response, next: NextFunction) {
     try {
-      console.log('🗑️ PaymentController.delete - Iniciando...');
-      console.log('User:', req.user ? req.user.email : 'No autenticado');
-      console.log('Params:', req.params);
-      console.log('Body:', req.body);
-      
       if (!req.user) {
-        console.log('❌ Usuario no autenticado');
         return res.status(401).json({
           success: false,
           message: 'Usuario no autenticado'
@@ -706,7 +704,12 @@ export class PaymentController {
       const reason = req.body.reason || undefined;
 
       console.log(`🗑️ Eliminando pago ${id}...`);
-      const deletedPayment = await paymentService.deletePayment(id, req.user.userId, reason);
+      const deletedPayment = await paymentService.deletePayment(
+        id,
+        getOrganizationId(req),
+        req.user.userId,
+        reason
+      );
 
       console.log('✅ Pago eliminado exitosamente:', deletedPayment.id);
 
@@ -719,7 +722,6 @@ export class PaymentController {
       }
     } catch (error: any) {
       console.error('❌ Error en PaymentController.delete:', error);
-      console.error('Stack:', error?.stack);
       
       if (error instanceof AppError) {
         next(error);
@@ -759,7 +761,7 @@ export class PaymentController {
       }
 
       console.log(`📤 Compartiendo pago ${id}...`);
-      const result = await paymentService.sharePayment(id);
+      const result = await paymentService.sharePayment(id, getOrganizationId(req));
 
       console.log('✅ Pago compartido exitosamente:', result.payment.id);
 
@@ -775,7 +777,6 @@ export class PaymentController {
       }
     } catch (error: any) {
       console.error('❌ Error en PaymentController.share:', error);
-      console.error('Stack:', error?.stack);
       
       if (error instanceof AppError) {
         next(error);

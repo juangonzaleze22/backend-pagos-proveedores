@@ -9,28 +9,41 @@ if (!fs.existsSync(env.UPLOAD_PATH)) {
   fs.mkdirSync(env.UPLOAD_PATH, { recursive: true });
 }
 
-// Crear directorio para comprobantes (receipts) si no existe
-const receiptsPath = path.join(env.UPLOAD_PATH, 'receipt');
-if (!fs.existsSync(receiptsPath)) {
-  fs.mkdirSync(receiptsPath, { recursive: true });
+function ensureDir(dir: string): string {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
 }
 
-// Crear directorio para imágenes de marca (logo / favicon) si no existe
-const brandingPath = path.join(env.UPLOAD_PATH, 'branding');
-if (!fs.existsSync(brandingPath)) {
-  fs.mkdirSync(brandingPath, { recursive: true });
+/** Carpeta privada por organización: uploads/org-<id>/<sub> */
+export function organizationUploadDir(
+  organizacionId: number | null | undefined,
+  subfolder: 'receipt' | 'invoice' | 'branding' | 'subscription'
+): string {
+  const scope = organizacionId ? `org-${organizacionId}` : 'unscoped';
+  return ensureDir(path.join(env.UPLOAD_PATH, scope, subfolder));
 }
 
-// Crear directorio para facturas de pedidos si no existe
-const invoicesPath = path.join(env.UPLOAD_PATH, 'invoice');
-if (!fs.existsSync(invoicesPath)) {
-  fs.mkdirSync(invoicesPath, { recursive: true });
+/** Branding de plataforma (sin organización). */
+export function platformBrandingDir(): string {
+  return ensureDir(path.join(env.UPLOAD_PATH, 'platform', 'branding'));
+}
+
+/** Carpeta de branding según el usuario autenticado. */
+export function brandingUploadDirForRequest(req: any): string {
+  const organizacionId = req?.user?.organizacionId as number | null | undefined;
+  if (organizacionId) {
+    return organizationUploadDir(organizacionId, 'branding');
+  }
+  return platformBrandingDir();
 }
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    // Guardar comprobantes en la subcarpeta receipt/
-    cb(null, receiptsPath);
+    // Guardar comprobantes en la carpeta privada de la organización
+    const organizacionId = (req as any)?.user?.organizacionId as number | null | undefined;
+    cb(null, organizationUploadDir(organizacionId, 'receipt'));
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
@@ -38,24 +51,40 @@ const storage = multer.diskStorage({
   }
 });
 
+// Extensiones aceptadas por cada MIME. Evita que un archivo con MIME de imagen
+// pero extensión .html/.svg (posible stored XSS) se guarde y se sirva público.
+const MIME_EXTENSIONS: Record<string, string[]> = {
+  'image/jpeg': ['.jpg', '.jpeg'],
+  'image/png': ['.png'],
+  'image/gif': ['.gif'],
+  'image/webp': ['.webp'],
+  'application/pdf': ['.pdf'],
+  'application/msword': ['.doc'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+  'application/vnd.ms-excel': ['.xls'],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+};
+
+function extensionMatchesMime(file: Express.Multer.File): boolean {
+  const allowed = MIME_EXTENSIONS[file.mimetype];
+  if (!allowed) return false;
+  const ext = path.extname(file.originalname).toLowerCase();
+  return allowed.includes(ext);
+}
+
 const fileFilter = (req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   // Tipos de archivo permitidos (ajusta según tus necesidades)
-  const allowedMimes = [
-    'image/jpeg',
-    'image/png',
-    'image/gif',
-    'image/webp',
-    'application/pdf',
-    'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/vnd.ms-excel',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  ];
+  const allowedMimes = Object.keys(MIME_EXTENSIONS);
 
-  if (allowedMimes.includes(file.mimetype)) {
+  if (allowedMimes.includes(file.mimetype) && extensionMatchesMime(file)) {
     cb(null, true);
   } else {
-    cb(new Error(`Tipo de archivo no permitido. Tipos permitidos: ${allowedMimes.join(', ')}`));
+    cb(
+      new Error(
+        `Tipo de archivo no permitido. Tipos permitidos: ${allowedMimes.join(', ')} ` +
+          `con su extensión correspondiente.`
+      )
+    );
   }
 };
 
@@ -70,7 +99,8 @@ export const upload = multer({
 // ===== Facturas de pedidos/deudas =====
 const invoiceStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, invoicesPath);
+    const organizacionId = (req as any)?.user?.organizacionId as number | null | undefined;
+    cb(null, organizationUploadDir(organizacionId, 'invoice'));
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
@@ -87,9 +117,32 @@ export const uploadInvoice = multer({
 });
 
 // ===== Imágenes de marca (logo / favicon) =====
+// ===== Comprobantes de pago de suscripción =====
+const subscriptionStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const organizacionId = (req as any)?.user?.organizacionId as number | null | undefined;
+    cb(null, organizationUploadDir(organizacionId, 'subscription'));
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, 'subscription-' + uniqueSuffix + path.extname(file.originalname));
+  }
+});
+
+export const uploadSubscription = multer({
+  storage: subscriptionStorage,
+  limits: {
+    fileSize: env.MAX_FILE_SIZE
+  },
+  fileFilter: fileFilter
+});
+
+export const uploadSubscriptionMultiple = (fieldName: string, maxCount = 3): RequestHandler =>
+  uploadSubscription.array(fieldName, maxCount) as unknown as RequestHandler;
+
 const brandingStorage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, brandingPath);
+    cb(null, brandingUploadDirForRequest(req));
   },
   filename: (req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
@@ -98,12 +151,20 @@ const brandingStorage = multer.diskStorage({
 });
 
 const imageOnlyFilter = (req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-  const allowedMimes = ['image/png', 'image/jpeg', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon'];
-  const allowedExts = ['.png', '.jpg', '.jpeg', '.webp', '.ico'];
   const ext = path.extname(file.originalname).toLowerCase();
+  const allowedMimes = ['image/png', 'image/jpeg', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon'];
 
-  // Algunos navegadores envían los .ico como application/octet-stream.
-  if (allowedMimes.includes(file.mimetype) || (ext === '.ico' && allowedExts.includes(ext))) {
+  // .ico: algunos navegadores lo envían como application/octet-stream.
+  if (ext === '.ico') {
+    if (file.mimetype === 'application/octet-stream' || allowedMimes.includes(file.mimetype)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error('Tipo de archivo no permitido. Usa PNG, JPG, WEBP o ICO.'));
+    return;
+  }
+
+  if (allowedMimes.includes(file.mimetype) && extensionMatchesMime(file)) {
     cb(null, true);
   } else {
     cb(new Error('Tipo de archivo no permitido. Usa PNG, JPG, WEBP o ICO.'));

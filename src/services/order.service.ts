@@ -14,6 +14,7 @@ export class OrderService {
   async createOrder(
     data: CreateOrderDTO,
     userId: number,
+    organizacionId: number,
     invoiceFileNames: string[] = [],
     invoiceFilePaths?: string[]
   ): Promise<OrderResponse> {
@@ -21,9 +22,13 @@ export class OrderService {
     const surplusAmountToApply = Number(data.surplusAmountToApply ?? 0);
     const invoiceNames = (invoiceFileNames || []).slice(0, 2);
 
-    // Verificar que el proveedor existe
-    const supplier = await prisma.supplier.findUnique({
-      where: { id: supplierId }
+    if (!organizacionId) {
+      throw new AppError('Organización requerida', 400);
+    }
+
+    // Verificar que el proveedor existe en la organización
+    const supplier = await prisma.supplier.findFirst({
+      where: { id: supplierId, organizacionId }
     });
 
     if (!supplier) {
@@ -38,7 +43,7 @@ export class OrderService {
           400
         );
       }
-      const totalAvailableCredit = await creditService.getTotalAvailableCredit(supplierId);
+      const totalAvailableCredit = await creditService.getTotalAvailableCredit(supplierId, organizacionId);
       if (surplusAmountToApply > totalAvailableCredit) {
         throw new AppError(
           `El saldo excedente a aplicar (${surplusAmountToApply}) supera el saldo excedente disponible del proveedor (${totalAvailableCredit.toFixed(2)})`,
@@ -60,6 +65,7 @@ export class OrderService {
       // Crear pedido
       const newOrder = await tx.order.create({
         data: {
+          organizacionId,
           supplierId,
           amount,
           dispatchDate: dispatch,
@@ -92,6 +98,7 @@ export class OrderService {
       // Crear deuda: remainingAmount ya descontando el excedente aplicado
       const newDebt = await tx.debt.create({
         data: {
+          organizacionId,
           orderId: newOrder.id,
           supplierId,
           title: data.title ?? null,
@@ -120,7 +127,7 @@ export class OrderService {
     // Reconciliar créditos para reflejar correctamente el surplusAmountAtCreation aplicado
     if (surplusAmountToApply > 0) {
       console.log(`🔄 Reconciliando créditos del proveedor #${supplierId} tras crear pedido con excedente...`);
-      await creditService.reconcileSupplierCredits(supplierId);
+      await creditService.reconcileSupplierCredits(supplierId, undefined, organizacionId);
       console.log('✅ Créditos reconciliados');
     }
 
@@ -152,9 +159,9 @@ export class OrderService {
     };
   }
 
-  async getOrderById(id: number): Promise<OrderResponse | null> {
-    const order = await prisma.order.findUnique({
-      where: { id },
+  async getOrderById(id: number, organizacionId: number): Promise<OrderResponse | null> {
+    const order = await prisma.order.findFirst({
+      where: { id, organizacionId },
       include: {
         supplier: {
           select: {
@@ -253,6 +260,7 @@ export class OrderService {
 
   async getOrdersBySupplier(
     supplierId: number,
+    organizacionId: number,
     params?: PaginationParams
   ): Promise<PaginatedResponse<OrderResponse>> {
     const page = params?.page || 1;
@@ -261,7 +269,7 @@ export class OrderService {
 
     const [orders, total] = await Promise.all([
       prisma.order.findMany({
-        where: { supplierId },
+        where: { supplierId, organizacionId },
         include: {
           supplier: {
             select: {
@@ -290,7 +298,7 @@ export class OrderService {
         skip,
         take: limit
       }),
-      prisma.order.count({ where: { supplierId } })
+      prisma.order.count({ where: { supplierId, organizacionId } })
     ]);
 
     return {
@@ -328,13 +336,14 @@ export class OrderService {
     };
   }
 
-  async getAllOrders(params?: PaginationParams): Promise<PaginatedResponse<OrderResponse>> {
+  async getAllOrders(organizacionId: number, params?: PaginationParams): Promise<PaginatedResponse<OrderResponse>> {
     const page = params?.page || 1;
     const limit = params?.limit || 10;
     const skip = (page - 1) * limit;
 
     const [orders, total] = await Promise.all([
       prisma.order.findMany({
+        where: { organizacionId },
         include: {
           supplier: {
             select: {
@@ -363,7 +372,7 @@ export class OrderService {
         skip,
         take: limit
       }),
-      prisma.order.count()
+      prisma.order.count({ where: { organizacionId } })
     ]);
 
     return {
@@ -408,6 +417,7 @@ export class OrderService {
    */
   async updateOrder(
     orderId: number,
+    organizacionId: number,
     data: UpdateOrderDTO & {
       invoiceFileNames?: string[] | null;
       invoiceFilePaths?: string[];
@@ -419,8 +429,8 @@ export class OrderService {
       console.log(`🔄 Actualizando orden ${orderId} con datos:`, data);
 
       // 1. Obtener la orden actual con su deuda asociada y pagos
-      const currentOrder = await prisma.order.findUnique({
-        where: { id: orderId },
+      const currentOrder = await prisma.order.findFirst({
+        where: { id: orderId, organizacionId },
         include: {
           supplier: {
             select: {
@@ -523,7 +533,8 @@ export class OrderService {
           const deltaSurplus = newSurplusTotal - oldSurplus;
           if (deltaSurplus > 0) {
             const totalAvailableCredit = await creditService.getTotalAvailableCredit(
-              currentOrder.supplierId
+              currentOrder.supplierId,
+              organizacionId
             );
             if (deltaSurplus > totalAvailableCredit) {
               throw new AppError(
@@ -675,7 +686,10 @@ export class OrderService {
         const toRemove = oldInvoiceNames.filter((name) => !newInvoiceNames.includes(name));
         for (const name of toRemove) {
           try {
-            const filePath = path.resolve(env.UPLOAD_PATH, 'invoice', name);
+            const primaryPath = path.resolve(env.UPLOAD_PATH, `org-${organizacionId}`, 'invoice', name);
+            const filePath = fs.existsSync(primaryPath)
+              ? primaryPath
+              : path.resolve(env.UPLOAD_PATH, 'invoice', name);
             if (fs.existsSync(filePath)) {
               fs.unlinkSync(filePath);
               console.log('🗑️ Factura eliminada:', name);
@@ -689,15 +703,15 @@ export class OrderService {
       // Reconciliar créditos si cambió el saldo excedente aplicado
       if (surplusAmtChanged) {
         console.log(`🔄 Reconciliando créditos del proveedor #${currentOrder.supplierId} tras actualizar excedente...`);
-        await creditService.reconcileSupplierCredits(currentOrder.supplierId);
+        await creditService.reconcileSupplierCredits(currentOrder.supplierId, undefined, organizacionId);
         console.log('✅ Créditos reconciliados');
       }
 
       console.log(`✅ Orden ${orderId} actualizada en BD`);
 
       // 6. Obtener la orden completa con su deuda para construir la respuesta
-      const orderWithDebt = await prisma.order.findUnique({
-        where: { id: orderId },
+      const orderWithDebt = await prisma.order.findFirst({
+        where: { id: orderId, organizacionId },
         include: {
           supplier: {
             select: {

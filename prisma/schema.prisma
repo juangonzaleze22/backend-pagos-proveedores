@@ -10,26 +10,177 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum OrganizacionEstado {
+  ACTIVA
+  SUSPENDIDA
+}
+
+model Organizacion {
+  id                        Int                      @id @default(autoincrement())
+  nombre                    String
+  rif                       String?
+  emailContacto             String?
+  telefono                  String?
+  estado                    OrganizacionEstado       @default(ACTIVA)
+  adminUsuarioId            Int?                     @unique
+  adminUsuario              Usuario?                 @relation("OrganizacionAdminPrincipal", fields: [adminUsuarioId], references: [id], onDelete: SetNull)
+  /// Contraseña temporal del admin principal cifrada (AES-256-GCM) para permitir re-descargar el PDF.
+  adminCredencialesEnc      String?                  @db.Text
+  /// JSON cifrado con las credenciales iniciales de todos los usuarios generados (admin, supervisor y cajeros).
+  onboardingCredencialesEnc String?                  @db.Text
+  usuarios                  Usuario[]                @relation("OrganizacionUsuarios")
+  suppliers                 Supplier[]
+  paymentAccounts           SupplierPaymentAccount[]
+  orders                    Order[]
+  debts                     Debt[]
+  payments                  Payment[]
+  credits                   Credit[]
+  branding                  BrandingConfig?
+  auditLogs                 PlataformaAuditLog[]
+  suscripcion               Suscripcion?
+  suscripcionPagos          SuscripcionPago[]
+  createdAt                 DateTime                 @default(now())
+  updatedAt                 DateTime                 @updatedAt
+
+  @@map("organization")
+}
+
+enum SuscripcionPeriodicidad {
+  MENSUAL
+}
+
+enum SuscripcionPagoEstado {
+  PENDIENTE
+  APROBADO
+  RECHAZADO
+}
+
+enum SuscripcionPagoMetodo {
+  ZELLE
+  TRANSFER
+  PAGO_MOVIL
+  CASH
+  OTRO
+}
+
+model Suscripcion {
+  id               Int                     @id @default(autoincrement())
+  organizacionId   Int                     @unique
+  organizacion     Organizacion            @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  monto            Decimal                 @db.Decimal(10, 2)
+  moneda           String                  @default("USD")
+  periodicidad     SuscripcionPeriodicidad @default(MENSUAL)
+  fechaInicio      DateTime
+  fechaProximoPago DateTime
+  diasGracia       Int                     @default(3)
+  diasAviso        Int                     @default(7)
+  pagos            SuscripcionPago[]
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  @@index([fechaProximoPago])
+  @@map("subscription")
+}
+
+/// Métodos de pago globales de la plataforma. Aplican a todas las organizaciones.
+model PlatformPaymentMethod {
+  id            Int                   @id @default(autoincrement())
+  tipo          SuscripcionPagoMetodo
+  banco         String?
+  cuenta        String?
+  titular       String?
+  cedula        String?
+  telefono      String?
+  email         String?
+  instrucciones String?
+  activo        Boolean               @default(true)
+  pagos         SuscripcionPago[]     @relation("PagoMetodo")
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+}
+
+/// Configuración global de la plataforma (tasa de cambio, plan de suscripción, etc.).
+model PlatformSettings {
+  id             Int      @id @default(autoincrement())
+  tasaCambioBs   Decimal? @db.Decimal(12, 4)
+  planMonto      Decimal  @default(30) @db.Decimal(10, 2)
+  planMoneda     String   @default("USD")
+  planDiasGracia Int      @default(3)
+  planDiasAviso  Int      @default(7)
+  updatedBy      Int?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model SuscripcionPago {
+  id              Int                    @id @default(autoincrement())
+  organizacionId  Int
+  organizacion    Organizacion           @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  suscripcionId   Int
+  suscripcion     Suscripcion            @relation(fields: [suscripcionId], references: [id], onDelete: Cascade)
+  monto           Decimal                @db.Decimal(10, 2)
+  moneda          String                 @default("USD")
+  tasaCambio      Decimal?               @db.Decimal(12, 4)
+  montoBs         Decimal?               @db.Decimal(14, 2)
+  fechaPago       DateTime
+  metodo          SuscripcionPagoMetodo  @default(TRANSFER)
+  metodoPagoId    Int?
+  metodoPago      PlatformPaymentMethod? @relation("PagoMetodo", fields: [metodoPagoId], references: [id], onDelete: SetNull)
+  referencia      String?
+  nota            String?
+  comprobantes    Json?
+  estado          SuscripcionPagoEstado  @default(PENDIENTE)
+  periodoDesde    DateTime?
+  periodoHasta    DateTime?
+  revisadoPor     Int?
+  revisadoPorUser Usuario?               @relation("SuscripcionPagoReviewer", fields: [revisadoPor], references: [id], onDelete: SetNull)
+  revisadoAt      DateTime?
+  motivoRechazo   String?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@index([organizacionId])
+  @@index([suscripcionId])
+  @@index([estado])
+  @@map("subscriptionpayment")
+}
+
 model Rol {
   id        Int       @id @default(autoincrement())
   nombre    String    @unique
   usuarios  Usuario[]
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
+
+  @@map("role")
 }
 
 model Usuario {
-  id             Int       @id @default(autoincrement())
-  email          String    @unique
-  password       String
-  nombre         String
-  rolId          Int
-  rol            Rol       @relation(fields: [rolId], references: [id])
-  orders         Order[]   @relation("OrderCreator")
-  payments       Payment[] @relation("PaymentCreator")
-  deletedPayments Payment[] @relation("PaymentDeleter")
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id                     Int                  @id @default(autoincrement())
+  email                  String               @unique
+  password               String
+  nombre                 String
+  activo                 Boolean              @default(true)
+  mustChangePassword     Boolean              @default(false)
+  mfaEnabled             Boolean              @default(false)
+  mfaSecret              String?              @db.Text
+  mfaRecoveryCodes       String?              @db.Text
+  mfaEnabledAt           DateTime?
+  rolId                  Int
+  rol                    Rol                  @relation(fields: [rolId], references: [id])
+  organizacionId         Int?
+  organizacion           Organizacion?        @relation("OrganizacionUsuarios", fields: [organizacionId], references: [id], onDelete: SetNull)
+  organizacionAdminDe    Organizacion?        @relation("OrganizacionAdminPrincipal")
+  orders                 Order[]              @relation("OrderCreator")
+  payments               Payment[]            @relation("PaymentCreator")
+  deletedPayments        Payment[]            @relation("PaymentDeleter")
+  auditLogs              PlataformaAuditLog[] @relation("AuditActor")
+  suscripcionesRevisadas SuscripcionPago[]    @relation("SuscripcionPagoReviewer")
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+
+  @@index([organizacionId])
+  @@map("user")
 }
 
 enum SupplierStatus {
@@ -52,21 +203,26 @@ enum PaymentMethod {
 }
 
 model Supplier {
-  id              Int       @id @default(autoincrement())
+  id              Int                      @id @default(autoincrement())
+  organizacionId  Int
+  organizacion    Organizacion             @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
   companyName     String
-  taxId           String?   @unique
+  taxId           String?
   email           String?
   phone           String?
-  status          SupplierStatus @default(PENDING)
-  totalDebt       Decimal   @default(0) @db.Decimal(10, 2)
+  status          SupplierStatus           @default(PENDING)
+  totalDebt       Decimal                  @default(0) @db.Decimal(10, 2)
   lastPaymentDate DateTime?
   orders          Order[]
   debts           Debt[]
   payments        Payment[]
   credits         Credit[]
   paymentAccounts SupplierPaymentAccount[]
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+
+  @@unique([organizacionId, taxId])
+  @@index([organizacionId])
 }
 
 enum SupplierPaymentMethodType {
@@ -78,127 +234,187 @@ enum SupplierPaymentMethodType {
 /// Cuentas/datos de pago que el distribuidor usa para recibir pagos.
 /// Ej.: Pago Móvil (banco, teléfono, cédula), Zelle (email/ID) o Transferencia (banco, cuenta).
 model SupplierPaymentAccount {
-  id            Int                       @id @default(autoincrement())
-  supplierId    Int
-  supplier      Supplier                  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  type          SupplierPaymentMethodType
-  bank          String?
-  accountNumber String?
-  holderName    String?
-  holderId      String?
-  email         String?
-  phone         String?
-  createdAt     DateTime                  @default(now())
-  updatedAt     DateTime                  @updatedAt
+  id             Int                       @id @default(autoincrement())
+  organizacionId Int
+  organizacion   Organizacion              @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  supplierId     Int
+  supplier       Supplier                  @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  type           SupplierPaymentMethodType
+  bank           String?
+  accountNumber  String?
+  holderName     String?
+  holderId       String?
+  email          String?
+  phone          String?
+  createdAt      DateTime                  @default(now())
+  updatedAt      DateTime                  @updatedAt
 
   @@index([supplierId])
+  @@index([organizacionId])
 }
 
 model Order {
-  id           Int      @id @default(autoincrement())
-  supplierId   Int
-  supplier     Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  amount       Decimal  @db.Decimal(10, 2)
-  dispatchDate DateTime
-  creditDays   Int
-  dueDate      DateTime
-  createdBy    Int
-  createdByUser Usuario @relation("OrderCreator", fields: [createdBy], references: [id])
-  invoiceFiles Json?    // array de nombres de archivo de facturas (máx. 2)
-  debt         Debt?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             Int          @id @default(autoincrement())
+  organizacionId Int
+  organizacion   Organizacion @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  supplierId     Int
+  supplier       Supplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  amount         Decimal      @db.Decimal(10, 2)
+  dispatchDate   DateTime
+  creditDays     Int
+  dueDate        DateTime
+  createdBy      Int
+  createdByUser  Usuario      @relation("OrderCreator", fields: [createdBy], references: [id])
+  invoiceFiles   Json? // array de nombres de archivo de facturas (máx. 2)
+  debt           Debt?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizacionId])
+  @@index([supplierId])
 }
 
 model Debt {
-  id                    Int          @id @default(autoincrement())
-  orderId               Int          @unique
-  order                 Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  supplierId            Int
-  supplier              Supplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  title                 String?
-  initialAmount         Decimal      @db.Decimal(10, 2)
-  remainingAmount       Decimal     @db.Decimal(10, 2)
-  surplusAmountAtCreation Decimal?   @db.Decimal(10, 2) // Saldo excedente aplicado al crear la deuda (desde créditos del proveedor)
-  status                DebtStatus   @default(PENDING)
-  dueDate               DateTime
-  payments              Payment[]
-  creditsOriginated     Credit[] @relation("OriginDebt")
-  paymentsSurplusTarget Payment[]    @relation("SurplusTargetDebt")
-  createdAt             DateTime     @default(now())
-  updatedAt             DateTime     @updatedAt
+  id                      Int          @id @default(autoincrement())
+  organizacionId          Int
+  organizacion            Organizacion @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  orderId                 Int          @unique
+  order                   Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  supplierId              Int
+  supplier                Supplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  title                   String?
+  initialAmount           Decimal      @db.Decimal(10, 2)
+  remainingAmount         Decimal      @db.Decimal(10, 2)
+  surplusAmountAtCreation Decimal?     @db.Decimal(10, 2) // Saldo excedente aplicado al crear la deuda (desde créditos del proveedor)
+  status                  DebtStatus   @default(PENDING)
+  dueDate                 DateTime
+  payments                Payment[]
+  creditsOriginated       Credit[]     @relation("OriginDebt")
+  paymentsSurplusTarget   Payment[]    @relation("SurplusTargetDebt")
+  createdAt               DateTime     @default(now())
+  updatedAt               DateTime     @updatedAt
+
+  @@index([organizacionId])
+  @@index([supplierId])
 }
 
 model Payment {
-  id                Int           @id @default(autoincrement())
-  debtId            Int
-  debt              Debt          @relation(fields: [debtId], references: [id], onDelete: Cascade)
-  supplierId        Int
-  supplier          Supplier      @relation(fields: [supplierId], references: [id], onDelete: Cascade)
-  amount            Decimal       @db.Decimal(10, 2)
-  paymentMethod     PaymentMethod
-  senderName        String
-  senderEmail       String?
-  confirmationNumber String?
-  paymentDate       DateTime
-  nota              String?
-  receiptFile       String?       // legacy: una sola imagen (mantener por compatibilidad)
-  receiptFiles      Json?        // array de nombres de archivo para múltiples imágenes
+  id                         Int           @id @default(autoincrement())
+  organizacionId             Int
+  organizacion               Organizacion  @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  debtId                     Int
+  debt                       Debt          @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  supplierId                 Int
+  supplier                   Supplier      @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  amount                     Decimal       @db.Decimal(10, 2)
+  paymentMethod              PaymentMethod
+  senderName                 String
+  senderEmail                String?
+  confirmationNumber         String?
+  paymentDate                DateTime
+  nota                       String?
+  receiptFile                String? // legacy: una sola imagen (mantener por compatibilidad)
+  receiptFiles               Json? // array de nombres de archivo para múltiples imágenes
   /// Copia de los datos de la cuenta del proveedor usada para este pago.
   /// Se guarda como snapshot para conservar el historial aunque la cuenta se edite/elimine.
   destinationAccountSnapshot Json?
-  verified          Boolean       @default(false)
-  shared            Boolean       @default(false)
-  sharedAt         DateTime?
-  exchangeRate      Decimal?      @db.Decimal(10, 4)
-  amountInBolivares Decimal?      @db.Decimal(10, 2)
-  surplusAmount     Decimal?      @db.Decimal(10, 2)
-  surplusTargetDebtId  Int?
-  surplusAppliedToDebt Decimal?   @db.Decimal(10, 2)
-  surplusTargetDebt    Debt?       @relation("SurplusTargetDebt", fields: [surplusTargetDebtId], references: [id])
-  createdBy         Int
-  createdByUser     Usuario       @relation("PaymentCreator", fields: [createdBy], references: [id])
-  deletedAt         DateTime?
-  deletedBy         Int?
-  deletedByUser     Usuario?      @relation("PaymentDeleter", fields: [deletedBy], references: [id])
-  deletionReason    String?
-  credits           Credit[]
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  verified                   Boolean       @default(false)
+  shared                     Boolean       @default(false)
+  sharedAt                   DateTime?
+  exchangeRate               Decimal?      @db.Decimal(10, 4)
+  amountInBolivares          Decimal?      @db.Decimal(10, 2)
+  surplusAmount              Decimal?      @db.Decimal(10, 2)
+  surplusTargetDebtId        Int?
+  surplusAppliedToDebt       Decimal?      @db.Decimal(10, 2)
+  surplusTargetDebt          Debt?         @relation("SurplusTargetDebt", fields: [surplusTargetDebtId], references: [id])
+  createdBy                  Int
+  createdByUser              Usuario       @relation("PaymentCreator", fields: [createdBy], references: [id])
+  deletedAt                  DateTime?
+  deletedBy                  Int?
+  deletedByUser              Usuario?      @relation("PaymentDeleter", fields: [deletedBy], references: [id])
+  deletionReason             String?
+  credits                    Credit[]
+  createdAt                  DateTime      @default(now())
+  updatedAt                  DateTime      @updatedAt
+
+  @@index([organizacionId])
+  @@index([debtId])
+  @@index([supplierId])
 }
 
 model Credit {
-  id           Int      @id @default(autoincrement())
-  paymentId    Int
-  originDebtId Int
-  supplierId   Int
-  amount       Decimal  @db.Decimal(12, 2)
-  remaining    Decimal  @db.Decimal(12, 2)
-  status       String   @default("AVAILABLE")
-  description  String?
-  payment      Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
-  originDebt   Debt     @relation("OriginDebt", fields: [originDebtId], references: [id])
-  supplier     Supplier @relation(fields: [supplierId], references: [id])
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id             Int          @id @default(autoincrement())
+  organizacionId Int
+  organizacion   Organizacion @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  paymentId      Int
+  originDebtId   Int
+  supplierId     Int
+  amount         Decimal      @db.Decimal(12, 2)
+  remaining      Decimal      @db.Decimal(12, 2)
+  status         String       @default("AVAILABLE")
+  description    String?
+  payment        Payment      @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  originDebt     Debt         @relation("OriginDebt", fields: [originDebtId], references: [id])
+  supplier       Supplier     @relation(fields: [supplierId], references: [id])
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizacionId])
+  @@index([supplierId])
 }
 
-/// Configuración visual de marca (fila única). Permite personalizar el sistema
+/// Configuración visual de marca por organización. Permite personalizar el sistema
 /// por cliente sin recompilar: colores, logos, favicon y textos.
 model BrandingConfig {
-  id             Int      @id @default(autoincrement())
-  appName        String   @default("Gestión de Pagos")
-  companyName    String   @default("Mi Empresa")
-  loginTitle     String   @default("Gestión de Pagos")
-  loginSubtitle  String   @default("Bienvenido al portal corporativo")
+  id             Int          @id @default(autoincrement())
+  organizacionId Int          @unique
+  organizacion   Organizacion @relation(fields: [organizacionId], references: [id], onDelete: Cascade)
+  appName        String       @default("Gestión de Pagos")
+  companyName    String       @default("Mi Empresa")
+  loginTitle     String       @default("Gestión de Pagos")
+  loginSubtitle  String       @default("Bienvenido al portal corporativo")
   footerText     String?
-  reportTitle    String   @default("Reporte de Pagos a Proveedor")
+  reportTitle    String       @default("Reporte de Pagos a Proveedor")
   logoPath       String?
   faviconPath    String?
-  primaryColor   String   @default("#3b82f6")
-  accentColor    String   @default("#2563eb")
+  primaryColor   String       @default("#3b82f6")
+  accentColor    String       @default("#2563eb")
   updatedBy      Int?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 }
 
+/// Configuración visual de la plataforma (login público y panel de superadmin).
+/// Se mantiene una única fila singleton.
+model PlatformBrandingConfig {
+  id            Int      @id @default(autoincrement())
+  appName       String   @default("Plataforma de Pagos")
+  companyName   String   @default("Plataforma")
+  loginTitle    String   @default("Gestión de Pagos")
+  loginSubtitle String   @default("Accede a tu organización")
+  footerText    String?
+  reportTitle   String   @default("Reporte de Pagos a Proveedor")
+  logoPath      String?
+  faviconPath   String?
+  primaryColor  String   @default("#3b82f6")
+  accentColor   String   @default("#2563eb")
+  updatedBy     Int?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model PlataformaAuditLog {
+  id             Int           @id @default(autoincrement())
+  actorId        Int?
+  actor          Usuario?      @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  organizacionId Int?
+  organizacion   Organizacion? @relation(fields: [organizacionId], references: [id], onDelete: SetNull)
+  accion         String
+  detalle        Json?
+  ip             String?
+  createdAt      DateTime      @default(now())
+
+  @@index([organizacionId])
+  @@index([actorId])
+  @@map("platformauditlog")
+}

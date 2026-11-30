@@ -1,7 +1,9 @@
 import prisma from '../config/database';
+import { AppError } from '../middleware/error.middleware';
 
 export interface BrandingConfigData {
   id: number;
+  organizacionId?: number | null;
   appName: string;
   companyName: string;
   loginTitle: string;
@@ -31,41 +33,86 @@ export interface UpdateBrandingInput {
   updatedBy?: number | null;
 }
 
-const DEFAULTS = {
-  appName: 'Vencedora Pagos Proveedores',
-  companyName: 'Ferretería La Vencedora',
+const ORG_DEFAULTS = {
+  appName: 'Gestión de Pagos',
+  companyName: 'Mi Empresa',
   loginTitle: 'Gestión de Pagos',
   loginSubtitle: 'Bienvenido al portal corporativo',
-  footerText: '© 2026 Sistema de Gestión de pagos de proveedores. Ferretería La Vencedora.',
+  footerText: '© 2026 Sistema de Gestión de pagos de proveedores.',
   reportTitle: 'Reporte de Pagos a Proveedor',
   primaryColor: '#3b82f6',
-  accentColor: '#2563eb',
+  accentColor: '#2563eb'
+};
+
+const PLATFORM_DEFAULTS = {
+  appName: 'Plataforma de Pagos',
+  companyName: 'Plataforma',
+  loginTitle: 'Gestión de Pagos',
+  loginSubtitle: 'Accede a tu organización',
+  footerText: '© 2026 Plataforma de gestión de pagos a proveedores.',
+  reportTitle: 'Reporte de Pagos a Proveedor',
+  primaryColor: '#2563eb',
+  accentColor: '#1d4ed8'
 };
 
 /**
  * Servicio de configuración de marca.
- * Se mantiene una única fila (singleton) en la base de datos.
+ * - Branding por organización: fila única por organizacionId.
+ * - Branding de plataforma: fila singleton usada en login y panel de superadmin.
  */
 export class BrandingService {
-  async getConfig(): Promise<BrandingConfigData> {
-    let config = await prisma.brandingConfig.findFirst({ orderBy: { id: 'asc' } });
+  async getOrgConfig(organizacionId: number): Promise<BrandingConfigData> {
+    if (!organizacionId) {
+      throw new AppError('Organización requerida', 400);
+    }
+
+    let config = await prisma.brandingConfig.findUnique({
+      where: { organizacionId }
+    });
 
     if (!config) {
-      config = await prisma.brandingConfig.create({ data: DEFAULTS });
+      config = await prisma.brandingConfig.create({
+        data: { organizacionId, ...ORG_DEFAULTS }
+      });
     }
 
     return config as BrandingConfigData;
   }
 
-  async updateConfig(data: UpdateBrandingInput): Promise<BrandingConfigData> {
-    const current = await this.getConfig();
-
+  async updateOrgConfig(
+    organizacionId: number,
+    data: UpdateBrandingInput
+  ): Promise<BrandingConfigData> {
+    const current = await this.getOrgConfig(organizacionId);
     const updated = await prisma.brandingConfig.update({
       where: { id: current.id },
-      data,
+      data
     });
-
     return updated as BrandingConfigData;
+  }
+
+  async getPlatformConfig(): Promise<BrandingConfigData> {
+    let config = await prisma.platformBrandingConfig.findFirst({ orderBy: { id: 'asc' } });
+
+    if (!config) {
+      config = await prisma.platformBrandingConfig.create({ data: PLATFORM_DEFAULTS });
+    }
+
+    return { ...config, organizacionId: null } as BrandingConfigData;
+  }
+
+  async updatePlatformConfig(data: UpdateBrandingInput): Promise<BrandingConfigData> {
+    const current = await this.getPlatformConfig();
+    const updated = await prisma.platformBrandingConfig.update({
+      where: { id: current.id },
+      data
+    });
+    return { ...updated, organizacionId: null } as BrandingConfigData;
+  }
+
+  /** Compatibilidad: branding de plataforma. */
+  async getConfig(): Promise<BrandingConfigData> {
+    return this.getPlatformConfig();
   }
 }
 

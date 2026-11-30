@@ -28,6 +28,7 @@ export class PaymentService {
   async createPayment(
     data: CreatePaymentDTO,
     userId: number,
+    organizacionId: number,
     receiptFileNames: string[] = [],
     receiptFilePaths?: string[]
   ): Promise<PaymentResponse> {
@@ -37,13 +38,17 @@ export class PaymentService {
       
       const { debtId, supplierId, amount, paymentMethod, senderName, senderEmail, confirmationNumber, paymentDate, nota, exchangeRate, amountInBolivares, cashierId, surplusAction, surplusTargetDebtId } = data;
 
+      if (!organizacionId) {
+        throw new AppError('Organización requerida', 400);
+      }
+
       // Determinar el createdBy: si se envía cashierId, validar que existe; si no, usar userId autenticado
       const effectiveCreatedBy = cashierId || userId;
 
       if (cashierId) {
         console.log(`🔍 Validando cajero con ID ${cashierId}...`);
-        const cashierUser = await prisma.usuario.findUnique({
-          where: { id: cashierId },
+        const cashierUser = await prisma.usuario.findFirst({
+          where: { id: cashierId, organizacionId },
           select: { id: true, nombre: true, email: true }
         });
         if (!cashierUser) {
@@ -54,8 +59,8 @@ export class PaymentService {
 
       console.log('🔍 Validando deuda...');
       // Validar que la deuda existe y pertenece al proveedor (select explícito para evitar columnas que no existan aún en la BD)
-      const debt = await prisma.debt.findUnique({
-        where: { id: debtId },
+      const debt = await prisma.debt.findFirst({
+        where: { id: debtId, organizacionId },
         select: {
           id: true,
           supplierId: true,
@@ -124,6 +129,7 @@ export class PaymentService {
       if (confirmationTrimmed) {
         const existingWithSameConfirmation = await prisma.payment.findFirst({
           where: {
+            organizacionId,
             confirmationNumber: confirmationTrimmed,
             deletedAt: null
           }
@@ -136,8 +142,8 @@ export class PaymentService {
       // Resolver la cuenta de pago del proveedor usada (se guarda como snapshot)
       let destinationAccountSnapshot: any = null;
       if (data.destinationAccountId) {
-        const account = await prisma.supplierPaymentAccount.findUnique({
-          where: { id: data.destinationAccountId }
+        const account = await prisma.supplierPaymentAccount.findFirst({
+          where: { id: data.destinationAccountId, organizacionId }
         });
         if (!account || account.supplierId !== supplierId) {
           throw new AppError('La cuenta de pago no existe o no pertenece al proveedor', 400);
@@ -156,6 +162,7 @@ export class PaymentService {
       const receiptFilesJson = receiptFileNames.length > 0 ? (receiptFileNames as unknown as object) : null;
       const payment = await prisma.payment.create({
         data: {
+          organizacionId,
           debtId,
           supplierId,
           amount,
@@ -284,8 +291,8 @@ export class PaymentService {
       if (surplusAmount > 0 && surplusAction === 'APPLY_TO_DEBT' && surplusTargetDebtId) {
         console.log(`💰 Excedente detectado: $${surplusAmount.toFixed(2)}`);
 
-        const targetDebt = await prisma.debt.findUnique({
-          where: { id: surplusTargetDebtId }
+        const targetDebt = await prisma.debt.findFirst({
+          where: { id: surplusTargetDebtId, organizacionId }
         });
 
         if (!targetDebt) {
@@ -325,7 +332,7 @@ export class PaymentService {
 
       // Reconciliar créditos del proveedor para evitar inconsistencias
       console.log('🔄 Reconciliando créditos del proveedor...');
-      await creditService.reconcileSupplierCredits(supplierId);
+      await creditService.reconcileSupplierCredits(supplierId, undefined, organizacionId);
       console.log('✅ Créditos reconciliados');
 
       const names = getReceiptFileNames(payment);
@@ -334,6 +341,7 @@ export class PaymentService {
       // Buscar el crédito resultante asociado al pago o a la deuda de origen
       const creditCreated = await prisma.credit.findFirst({
         where: {
+          organizacionId,
           supplierId,
           OR: [{ paymentId: payment.id }, { originDebtId: debtId }]
         },
@@ -398,9 +406,9 @@ export class PaymentService {
     }
   }
 
-  async getPaymentById(id: number, includeDeleted: boolean = false): Promise<PaymentResponse | null> {
-    const payment = await prisma.payment.findUnique({
-      where: { id },
+  async getPaymentById(id: number, organizacionId: number, includeDeleted: boolean = false): Promise<PaymentResponse | null> {
+    const payment = await prisma.payment.findFirst({
+      where: { id, organizacionId },
       include: {
         supplier: {
           select: {
@@ -499,6 +507,7 @@ export class PaymentService {
 
   async getPaymentsByDebt(
     debtId: number,
+    organizacionId: number,
     params?: PaginationParams & { startDate?: Date; endDate?: Date }
   ): Promise<PaginatedResponse<PaymentResponse>> {
     try {
@@ -508,7 +517,7 @@ export class PaymentService {
       const includeDeleted = params?.includeDeleted || false;
 
       // Construir el filtro where
-      const where: any = { debtId };
+      const where: any = { debtId, organizacionId };
       
       // Excluir eliminados por defecto
       if (!includeDeleted) {
@@ -626,6 +635,7 @@ export class PaymentService {
 
   async getPaymentsByCashier(
     cashierId: number,
+    organizacionId: number,
     params?: PaginationParams & { startDate?: Date; endDate?: Date; paymentMethod?: string }
   ): Promise<CashierPaymentsResponse> {
     const page = params?.page || 1;
@@ -633,8 +643,8 @@ export class PaymentService {
     const skip = (page - 1) * limit;
     const includeDeleted = params?.includeDeleted || false;
 
-    // Filtrar pagos registrados por este cajero (createdBy)
-    const where: any = { createdBy: cashierId };
+    // Filtrar pagos registrados por este cajero (createdBy) dentro de la organización
+    const where: any = { createdBy: cashierId, organizacionId };
 
     // Excluir eliminados por defecto
     if (!includeDeleted) {
@@ -801,6 +811,7 @@ export class PaymentService {
 
   async getPaymentsBySupplier(
     supplierId: number,
+    organizacionId: number,
     params?: PaginationParams & { debtId?: number; startDate?: Date; endDate?: Date }
   ): Promise<PaginatedResponse<PaymentResponse>> {
     const page = params?.page || 1;
@@ -809,7 +820,7 @@ export class PaymentService {
     const includeDeleted = params?.includeDeleted || false;
 
     // Construir el filtro where
-    const where: any = { supplierId };
+    const where: any = { supplierId, organizacionId };
     if (params?.debtId) {
       where.debtId = params.debtId;
     }
@@ -914,7 +925,7 @@ export class PaymentService {
       };
   }
 
-  async getAllPayments(params?: PaginationParams): Promise<PaginatedResponse<PaymentResponse>> {
+  async getAllPayments(organizacionId: number, params?: PaginationParams): Promise<PaginatedResponse<PaymentResponse>> {
     try {
       const page = params?.page || 1;
       const limit = params?.limit || 10;
@@ -922,7 +933,7 @@ export class PaymentService {
       const includeDeleted = params?.includeDeleted || false;
 
       // Construir el filtro where
-      const where: any = {};
+      const where: any = { organizacionId };
       if (!includeDeleted) {
         where.deletedAt = null;
       }
@@ -1015,13 +1026,14 @@ export class PaymentService {
     }
   }
 
-  async verifyZelleByConfirmationNumber(data: VerifyZelleDTO): Promise<PaymentResponse | null> {
+  async verifyZelleByConfirmationNumber(data: VerifyZelleDTO, organizacionId: number): Promise<PaymentResponse | null> {
     const { confirmationNumber } = data;
 
     // Buscar pago por los últimos 5 dígitos del número de confirmación
     // IMPORTANTE: Excluir pagos eliminados
     const payments = await prisma.payment.findMany({
       where: {
+        organizacionId,
         paymentMethod: 'ZELLE',
         confirmationNumber: {
           endsWith: confirmationNumber
@@ -1091,6 +1103,7 @@ export class PaymentService {
 
   async searchPaymentsByConfirmationNumber(
     query: string,
+    organizacionId: number,
     limit: number = 10
   ): Promise<PaymentResponse[]> {
     // Validar que el query tenga al menos 3 caracteres
@@ -1104,6 +1117,7 @@ export class PaymentService {
     // IMPORTANTE: Excluir pagos eliminados
     const payments = await prisma.payment.findMany({
       where: {
+        organizacionId,
         confirmationNumber: {
           not: null, // Solo pagos que tengan número de confirmación
           contains: query // Buscar que contenga los dígitos en cualquier parte del número
@@ -1169,6 +1183,7 @@ export class PaymentService {
 
   async updatePayment(
     paymentId: number,
+    organizacionId: number,
     data: {
       debtId?: number;
       supplierId?: number;
@@ -1192,8 +1207,8 @@ export class PaymentService {
       console.log(`🔄 PaymentService.updatePayment - Iniciando actualización de pago ${paymentId}...`);
       
       // 1. Obtener el pago original
-      const oldPayment = await prisma.payment.findUnique({
-        where: { id: paymentId },
+      const oldPayment = await prisma.payment.findFirst({
+        where: { id: paymentId, organizacionId },
         include: {
           debt: {
             select: {
@@ -1218,6 +1233,14 @@ export class PaymentService {
       const newSupplierId = data.supplierId || oldSupplierId;
       const newAmount = data.amount !== undefined ? Number(data.amount) : oldAmount;
 
+      // El proveedor destino siempre debe pertenecer a la organización del pago
+      const newSupplier = await prisma.supplier.findFirst({
+        where: { id: newSupplierId, organizacionId }
+      });
+      if (!newSupplier) {
+        throw new AppError('Proveedor no encontrado', 404);
+      }
+
       // 2. Validar nuevo monto
       if (data.amount !== undefined) {
         if (newAmount <= 0) {
@@ -1229,8 +1252,8 @@ export class PaymentService {
       if (newDebtId !== oldDebtId) {
         console.log(`🔄 Cambiando deuda de ${oldDebtId} a ${newDebtId}`);
         
-        const newDebt = await prisma.debt.findUnique({
-          where: { id: newDebtId },
+        const newDebt = await prisma.debt.findFirst({
+          where: { id: newDebtId, organizacionId },
           include: { supplier: true }
         });
 
@@ -1311,6 +1334,7 @@ export class PaymentService {
         if (confirmationTrimmed) {
           const existingWithSameConfirmation = await prisma.payment.findFirst({
             where: {
+              organizacionId,
               confirmationNumber: confirmationTrimmed,
               id: { not: paymentId },
               deletedAt: null
@@ -1343,8 +1367,8 @@ export class PaymentService {
         if (data.destinationAccountId === null || data.destinationAccountId === 0) {
           updateData.destinationAccountSnapshot = Prisma.DbNull;
         } else {
-          const account = await prisma.supplierPaymentAccount.findUnique({
-            where: { id: data.destinationAccountId }
+          const account = await prisma.supplierPaymentAccount.findFirst({
+            where: { id: data.destinationAccountId, organizacionId }
           });
           if (!account || account.supplierId !== newSupplierId) {
             throw new AppError('La cuenta de pago no existe o no pertenece al proveedor', 400);
@@ -1363,7 +1387,9 @@ export class PaymentService {
           console.log('🗑️ Eliminando comprobantes del pago...');
           for (const name of oldNames) {
             try {
-              const filePath = path.resolve(env.UPLOAD_PATH, 'receipt', name);
+              const primaryPath = path.resolve(env.UPLOAD_PATH, `org-${organizacionId}`, 'receipt', name);
+              const legacyPath = path.resolve(env.UPLOAD_PATH, 'receipt', name);
+              const filePath = fs.existsSync(primaryPath) ? primaryPath : legacyPath;
               if (fs.existsSync(filePath)) {
                 fs.unlinkSync(filePath);
                 console.log('✅ Archivo físico eliminado:', filePath);
@@ -1377,7 +1403,9 @@ export class PaymentService {
         } else if (Array.isArray(data.receiptFileNames) && data.receiptFileNames.length > 0) {
           for (const name of oldNames) {
             try {
-              const filePath = path.resolve(env.UPLOAD_PATH, 'receipt', name);
+              const primaryPath = path.resolve(env.UPLOAD_PATH, `org-${organizacionId}`, 'receipt', name);
+              const legacyPath = path.resolve(env.UPLOAD_PATH, 'receipt', name);
+              const filePath = fs.existsSync(primaryPath) ? primaryPath : legacyPath;
               if (fs.existsSync(filePath)) {
                 fs.unlinkSync(filePath);
                 console.log('✅ Archivo viejo eliminado:', filePath);
@@ -1399,7 +1427,9 @@ export class PaymentService {
         const toRemove = oldNames.filter((name) => !toKeep.includes(name));
         for (const name of toRemove) {
           try {
-            const filePath = path.resolve(env.UPLOAD_PATH, 'receipt', name);
+            const primaryPath = path.resolve(env.UPLOAD_PATH, `org-${organizacionId}`, 'receipt', name);
+            const legacyPath = path.resolve(env.UPLOAD_PATH, 'receipt', name);
+            const filePath = fs.existsSync(primaryPath) ? primaryPath : legacyPath;
             if (fs.existsSync(filePath)) {
               fs.unlinkSync(filePath);
               console.log('✅ Archivo eliminado (ya no en lista):', name);
@@ -1444,7 +1474,7 @@ export class PaymentService {
             oldPayment.surplusTargetDebtId,
             oldPayment.surplusAppliedToDebt
           );
-          await creditService.releaseCreditsForPayment(paymentId, oldSupplierId, tx);
+          await creditService.releaseCreditsForPayment(paymentId, oldSupplierId, tx, organizacionId);
 
           if (newSupplierId !== oldSupplierId) {
             console.log(`🔄 Cambiando proveedor de ${oldSupplierId} a ${newSupplierId}`);
@@ -1472,9 +1502,9 @@ export class PaymentService {
 
           // Reconciliar créditos del proveedor afectado para evitar inconsistencias
           console.log('🔄 Reconciliando créditos tras editar pago...');
-          await creditService.reconcileSupplierCredits(newSupplierId, tx);
+          await creditService.reconcileSupplierCredits(newSupplierId, tx, organizacionId);
           if (oldSupplierId !== newSupplierId) {
-            await creditService.reconcileSupplierCredits(oldSupplierId, tx);
+            await creditService.reconcileSupplierCredits(oldSupplierId, tx, organizacionId);
           }
 
           const fresh = await tx.payment.findUnique({
@@ -1549,8 +1579,8 @@ export class PaymentService {
         newReceiptFiles: updatedPayment.receiptFiles
       });
 
-      const updatedDebt = await prisma.debt.findUnique({
-        where: { id: updatedPayment.debtId },
+      const updatedDebt = await prisma.debt.findFirst({
+        where: { id: updatedPayment.debtId, organizacionId },
         select: {
           remainingAmount: true,
           status: true
@@ -1598,6 +1628,7 @@ export class PaymentService {
 
   async deletePayment(
     paymentId: number,
+    organizacionId: number,
     userId: number,
     reason?: string
   ): Promise<PaymentResponse> {
@@ -1606,8 +1637,8 @@ export class PaymentService {
       console.log('Datos recibidos:', { paymentId, userId, reason });
 
       // 1. Obtener el pago original
-      const payment = await prisma.payment.findUnique({
-        where: { id: paymentId },
+      const payment = await prisma.payment.findFirst({
+        where: { id: paymentId, organizacionId },
         include: {
           supplier: {
             select: {
@@ -1659,7 +1690,7 @@ export class PaymentService {
           payment.surplusTargetDebtId,
           payment.surplusAppliedToDebt
         );
-        await creditService.releaseCreditsForPayment(paymentId, supplierId, tx);
+        await creditService.releaseCreditsForPayment(paymentId, supplierId, tx, organizacionId);
 
         return tx.payment.update({
           where: { id: paymentId },
@@ -1735,7 +1766,7 @@ export class PaymentService {
 
       // 6. Reconciliar créditos del proveedor
       console.log('🔄 Reconciliando créditos tras eliminar pago...');
-      await creditService.reconcileSupplierCredits(supplierId);
+      await creditService.reconcileSupplierCredits(supplierId, undefined, organizacionId);
       console.log('✅ Créditos reconciliados');
 
       console.log('📊 Proveedor después de eliminar pago:', {
@@ -1799,13 +1830,13 @@ export class PaymentService {
     }
   }
 
-  async sharePayment(paymentId: number): Promise<{ payment: PaymentResponse; whatsappUrl: string }> {
+  async sharePayment(paymentId: number, organizacionId: number): Promise<{ payment: PaymentResponse; whatsappUrl: string }> {
     try {
       console.log(`📤 PaymentService.sharePayment - Compartiendo pago ${paymentId}...`);
 
       // Obtener el pago con toda la información necesaria
-      const payment = await prisma.payment.findUnique({
-        where: { id: paymentId },
+      const payment = await prisma.payment.findFirst({
+        where: { id: paymentId, organizacionId },
         include: {
           supplier: {
             select: {
@@ -1883,7 +1914,7 @@ export class PaymentService {
       };
       const paymentMethodText = paymentMethodMap[updatedPayment.paymentMethod] || updatedPayment.paymentMethod;
 
-      const branding = await brandingService.getConfig().catch(() => null);
+      const branding = await brandingService.getOrgConfig(organizacionId).catch(() => null);
       const companyName = branding?.companyName?.trim();
 
       let message = '';
@@ -2010,9 +2041,9 @@ export class PaymentService {
    */
   private async syncSurplusAfterPaymentEdit(
     tx: Prisma.TransactionClient,
-    params: { paymentId: number; supplierId: number; debtId: number; paymentAmount: number }
+    params: { paymentId: number; supplierId: number; debtId: number; paymentAmount: number; organizacionId: number }
   ): Promise<void> {
-    const { debtId, paymentId, supplierId, paymentAmount } = params;
+    const { debtId, paymentId, supplierId, paymentAmount, organizacionId } = params;
     const agg = await tx.payment.aggregate({
       where: { debtId, deletedAt: null },
       _sum: { amount: true }
@@ -2043,6 +2074,7 @@ export class PaymentService {
 
     await tx.credit.create({
       data: {
+        organizacionId,
         paymentId,
         originDebtId: debtId,
         supplierId,

@@ -1,22 +1,18 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { PaymentController } from '../controllers/payment.controller';
-import { authenticate, authorize } from '../middleware/auth.middleware';
+import { requireActiveSubscription } from '../middleware/subscription.middleware';
+import { authenticate, authorize, requireOrganization } from '../middleware/auth.middleware';
 import { body, param } from 'express-validator';
 import { validate } from '../middleware/validation.middleware';
 import { uploadMultiple, handleMulterError } from '../config/multer';
 import { optimizeUploadedImages } from '../middleware/image-optimizer.middleware';
 
-const router = Router();
+const router: Router = Router();
 const paymentController = new PaymentController();
 
-// Middleware de logging específico para payments (antes de authenticate)
-router.use((req: Request, res: Response, next: NextFunction) => {
+// Middleware de logging específico para payments (sin cabeceras sensibles)
+router.use((req: Request, _res: Response, next: NextFunction) => {
   console.log(`🔵 PAYMENT ROUTE: ${req.method} ${req.path}`);
-  console.log('Headers:', {
-    authorization: req.headers.authorization ? 'Presente' : 'Ausente',
-    contentType: req.headers['content-type'],
-    origin: req.headers.origin
-  });
   next();
 });
 
@@ -68,35 +64,16 @@ router.get(
   }
 );
 
-router.use(authenticate);
+router.use(authenticate, requireOrganization, requireActiveSubscription);
 
 router.post(
   '/',
-  // Middleware para capturar errores de Multer
-  (req: Request, res: Response, next: NextFunction) => {
-    console.log('📤 Antes de Multer - Content-Type:', req.headers['content-type']);
-    console.log('📤 Headers completos:', JSON.stringify(req.headers, null, 2));
-    next();
-  },
   uploadMultiple('receipt', 10), // Campo FormData 'receipt' - hasta 10 imágenes
   handleMulterError,
   optimizeUploadedImages({ maxWidth: 1920, maxHeight: 1920, quality: 80 }),
-  // Middleware después de Multer para ver qué se recibió
-  (req: Request, res: Response, next: NextFunction) => {
-    console.log('📥 Después de Multer');
-    console.log('Body recibido:', req.body);
-    const files = (req as any).files as Express.Multer.File[] | undefined;
-    console.log('Archivos recibidos:', files?.length ?? 0, files?.map((f: any) => ({ filename: f.filename, originalname: f.originalname, size: f.size })));
-    next();
-  },
   // Validaciones personalizadas para FormData (los valores vienen como strings)
-  (req: Request, res: Response, next: NextFunction) => {
-    console.log('🔍 Antes de validaciones - Body:', req.body);
-    next();
-  },
   validate([
     body('debtId').custom((value) => {
-      console.log('🔍 Validando debtId:', value);
       const num = parseInt(value);
       if (isNaN(num) || num <= 0) {
         throw new Error('ID de deuda inválido');
@@ -104,7 +81,6 @@ router.post(
       return true;
     }),
     body('supplierId').custom((value) => {
-      console.log('🔍 Validando supplierId:', value);
       const num = parseInt(value);
       if (isNaN(num) || num <= 0) {
         throw new Error('ID de proveedor inválido');
@@ -112,7 +88,6 @@ router.post(
       return true;
     }),
     body('amount').custom((value) => {
-      console.log('🔍 Validando amount:', value);
       const num = parseFloat(value);
       if (isNaN(num)) {
         throw new Error('El monto debe ser un número válido');
