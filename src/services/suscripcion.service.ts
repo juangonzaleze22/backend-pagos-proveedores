@@ -645,6 +645,10 @@ export class SuscripcionService {
 
     const summary = {
       total: mapped.length,
+      activas: mapped.filter((o: any) => o.estado === 'ACTIVA').length,
+      suspendidas: mapped.filter((o: any) => o.estado === 'SUSPENDIDA').length,
+      usuarios: mapped.reduce((sum: number, o: any) => sum + o.metrics.usuarios, 0),
+      proveedores: mapped.reduce((sum: number, o: any) => sum + o.metrics.proveedores, 0),
       alDia: mapped.filter((o: any) => o.suscripcion.estadoSemaforo === 'AL_DIA').length,
       porVencer: mapped.filter((o: any) => o.suscripcion.estadoSemaforo === 'POR_VENCER').length,
       enGracia: mapped.filter((o: any) => o.suscripcion.estadoSemaforo === 'EN_GRACIA').length,

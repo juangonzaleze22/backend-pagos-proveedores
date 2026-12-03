@@ -242,6 +242,24 @@ export class SuscripcionController {
     }
   }
 
+  /** Información pública del plan (usada por la landing, sin autenticación). */
+  async getPublicPlan(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const settings = await suscripcionService.getPlatformSettings();
+      res.json({
+        success: true,
+        data: {
+          planMonto: settings.planMonto,
+          planMoneda: settings.planMoneda,
+          planDiasGracia: settings.planDiasGracia,
+          planDiasAviso: settings.planDiasAviso
+        }
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   async getPlatformSettings(_req: Request, res: Response, next: NextFunction) {
     try {
       const settings = await suscripcionService.getPlatformSettings();
